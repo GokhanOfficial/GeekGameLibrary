@@ -952,13 +952,6 @@ table.data .num {
     align-items: flex-start;
     flex-direction: column;
   }
-  .tabs {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    margin-inline: -16px;
-    padding-inline: 16px;
-    scrollbar-width: none;
-  }
   table.data thead {
     position: absolute;
     width: 1px;

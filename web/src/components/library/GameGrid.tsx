@@ -1,8 +1,9 @@
 import { useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { useWindowVirtualizer } from '@tanstack/react-virtual'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { gameQuery } from '@/api/queries'
+import { gameQuery, useAccounts } from '@/api/queries'
 import type { GameCard as GameCardData, Member, User } from '@/api/types'
 import { GameDetail } from '@/components/detail/GameDetail'
 import { Button } from '@/components/ui/button'
@@ -15,6 +16,7 @@ import { GameCard, GameRow } from './GameCard'
 type Props = {
   /** The games loaded so far, in order. */
   games: GameCardData[]
+  emptyPersonalLibrary: boolean
   /** Identifies the listing (scope, filters, sort) that `games` belongs to. */
   resultKey: string
   /** False while `games` still holds the previous listing. */
@@ -31,6 +33,24 @@ type Props = {
   loadingMore: boolean
   loadMoreFailed: boolean
   onLoadMore: () => void
+}
+
+function EmptyPersonalLibrary() {
+  const { t } = useTranslation()
+  const accounts = useAccounts()
+  const needsAccount = accounts.isSuccess && accounts.data.length === 0
+  return (
+    <div className="empty" role="status">
+      <b>{t('grid.emptyPersonal')}</b>
+      {needsAccount && (
+        <div className="mt-4">
+          <Button asChild>
+            <Link to="/accounts" search={{}}>{t('grid.linkAccount')}</Link>
+          </Button>
+        </div>
+      )}
+    </div>
+  )
 }
 
 type Item =
@@ -63,6 +83,7 @@ function metrics(mobile: boolean) {
  */
 export function GameGrid({
   games,
+  emptyPersonalLibrary,
   resultKey,
   settled,
   members,
@@ -335,6 +356,7 @@ export function GameGrid({
   }, [selectedId, revealPanel])
 
   if (games.length === 0 && selectedId === null) {
+    if (emptyPersonalLibrary) return <EmptyPersonalLibrary />
     return (
       <div className="empty" role="status">
         <b>{t('grid.emptyTitle')}</b>

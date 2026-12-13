@@ -179,14 +179,18 @@ async function refreshMe(qc: QueryClient) {
   await qc.fetchQuery({ ...meQuery, staleTime: 0 })
 }
 
+/** Query keys are shared across users, so discard the previous session first. */
+export function replaceSession(qc: QueryClient, session: MeResponse | null) {
+  qc.clear()
+  setCsrfToken(session?.csrfToken ?? null)
+  qc.setQueryData(keys.me, session)
+}
+
 export function useLogin() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (body: LoginBody) => post<MeResponse>('/auth/login', body, true),
-    onSuccess: async (session) => {
-      setCsrfToken(session.csrfToken)
-      await refreshMe(qc)
-    },
+    onSuccess: (session) => replaceSession(qc, session),
   })
 }
 
@@ -247,10 +251,7 @@ export function useLogout() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: () => post<void>('/auth/logout'),
-    onSettled: () => {
-      setCsrfToken(null)
-      qc.clear()
-    },
+    onSuccess: () => replaceSession(qc, null),
   })
 }
 

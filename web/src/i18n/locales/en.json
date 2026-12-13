@@ -55,7 +55,8 @@
     "menu": "Profile: {{name}}",
     "menuRequests_one": "Profile: {{name}} ({{count}} pending group invitation)",
     "menuRequests_other": "Profile: {{name}} ({{count}} pending group invitations)",
-    "logout": "Sign out"
+    "logout": "Sign out",
+    "logoutFailed": "Could not sign out. Please try again."
   },
   "library": {
     "mine": "My library",
@@ -111,6 +112,8 @@
   },
   "grid": {
     "label": "Games",
+    "emptyPersonal": "Your library is empty",
+    "linkAccount": "Link a store account",
     "emptyTitle": "No games match these filters",
     "emptyHint": "Clear a filter or try a different search.",
     "loadingMore": "Loading more games…",

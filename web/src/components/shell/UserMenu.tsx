@@ -2,6 +2,7 @@ import { Link } from '@tanstack/react-router'
 import { LogOut, Settings, ShieldCheck, Users } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from '@tanstack/react-router'
+import { ApiError } from '@/api/client'
 import { useGroupRequests } from '@/api/groups'
 import { useLogout } from '@/api/queries'
 import type { Locale, Theme, User } from '@/api/types'
@@ -16,6 +17,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { useToast } from '@/components/ui/toast'
 import { supportedLanguages } from '@/i18n'
 import { usePreferences } from '@/lib/preferences'
 import { useTheme } from '@/lib/theme'
@@ -28,6 +30,7 @@ export function UserMenu({ user, children, className }: Props) {
   const [theme] = useTheme()
   const prefs = usePreferences()
   const logout = useLogout()
+  const toast = useToast()
   const navigate = useNavigate()
   const pendingRequests = useGroupRequests().data?.length ?? 0
 
@@ -102,8 +105,16 @@ export function UserMenu({ user, children, className }: Props) {
         </DropdownMenuRadioGroup>
         <DropdownMenuSeparator />
         <DropdownMenuItem
+          disabled={logout.isPending}
           onSelect={() =>
-            logout.mutate(undefined, { onSettled: () => void navigate({ to: '/login' }) })
+            logout.mutate(undefined, {
+              onSuccess: () => void navigate({ to: '/login' }),
+              onError: (error) => {
+                // A 401 already triggered the global sign-out handler.
+                if (error instanceof ApiError && error.status === 401) return
+                toast(t('user.logoutFailed'), 'error')
+              },
+            })
           }
         >
           <LogOut aria-hidden="true" />

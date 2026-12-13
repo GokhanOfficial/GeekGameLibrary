@@ -55,7 +55,8 @@
     "menu": "Profil: {{name}}",
     "menuRequests_one": "Profil: {{name}} ({{count}} bekleyen grup daveti)",
     "menuRequests_other": "Profil: {{name}} ({{count}} bekleyen grup daveti)",
-    "logout": "Çıkış yap"
+    "logout": "Çıkış yap",
+    "logoutFailed": "Çıkış yapılamadı. Lütfen tekrar dene."
   },
   "library": {
     "mine": "Kütüphanem",
@@ -111,6 +112,8 @@
   },
   "grid": {
     "label": "Oyunlar",
+    "emptyPersonal": "Kütüphanen boş",
+    "linkAccount": "Mağaza hesabı bağla",
     "emptyTitle": "Bu filtrelere uygun oyun yok",
     "emptyHint": "Bir filtreyi temizle ya da farklı bir arama dene.",
     "loadingMore": "Daha fazla oyun yükleniyor…",

@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client'
 import './i18n'
 import './index.css'
 import { setCsrfRefresher, setUnauthorizedHandler } from '@/api/client'
-import { keys, meQuery } from '@/api/queries'
+import { meQuery, replaceSession } from '@/api/queries'
 import { initTheme } from '@/lib/theme'
 import { createAppRouter } from '@/router'
 
@@ -24,7 +24,7 @@ async function boot() {
 
   // Any 401 outside the session probe means the session ended.
   setUnauthorizedHandler(() => {
-    queryClient.setQueryData(keys.me, null)
+    replaceSession(queryClient, null)
     if (!window.location.pathname.startsWith('/login')) void router.navigate({ to: '/login' })
   })
 

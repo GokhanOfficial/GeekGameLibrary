@@ -150,6 +150,15 @@ export function LibraryPage({ scope }: { scope: string }) {
           />
           <GameGrid
             games={games}
+            emptyPersonalLibrary={
+              page.summary.kind === 'personal' &&
+              page.total === 0 &&
+              !library.isPlaceholderData &&
+              own === 'all' &&
+              !stores.length &&
+              !owners.length &&
+              !q
+            }
             resultKey={`${scope}?${libraryGamesSearch(params)}`}
             settled={!library.isPlaceholderData}
             members={memberMap}

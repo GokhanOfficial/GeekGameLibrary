@@ -712,6 +712,7 @@ select.sort {
     width: 100%;
   }
   .right {
+    flex-wrap: wrap;
     margin-left: 0;
     width: 100%;
   }
