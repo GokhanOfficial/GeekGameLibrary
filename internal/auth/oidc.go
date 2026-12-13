@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
@@ -170,8 +169,8 @@ func (s *Service) CompleteOIDCSetup(ctx context.Context, in OIDCSetupInput) (sql
 		return sqlc.User{}, err
 	}
 
-	displayName := strings.TrimSpace(in.DisplayName)
-	if displayName == "" {
+	displayName := in.DisplayName
+	if strings.TrimSpace(displayName) == "" {
 		displayName = SanitizeOIDCDisplayName(in.Identity.DisplayName, username)
 	}
 	displayName, err := ValidateDisplayName(displayName)
@@ -321,7 +320,7 @@ func SanitizeOIDCDisplayName(raw, fallback string) string {
 	var b strings.Builder
 	count := 0
 	for _, r := range raw {
-		if unicode.IsControl(r) {
+		if invalidDisplayRune(r) {
 			continue
 		}
 		if count >= DisplayNameMaxChars {

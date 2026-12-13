@@ -265,7 +265,7 @@ Stop the container briefly so SQLite checkpoints the WAL, copy `/data`, and star
 docker compose stop ggl
 # Copy /data from your bind mount or named volume, for example:
 docker run --rm -v ggl-data:/data:ro -v "$PWD/backups":/backup alpine \
-  sh -c 'cp /data/ggl.db "/backup/ggl-$(date -u +%Y%m%dT%H%M%SZ).db"'
+  sh -c 'umask 077 && cp /data/ggl.db "/backup/ggl-$(date -u +%Y%m%dT%H%M%SZ).db"'
 docker compose start ggl
 ```
 
@@ -274,6 +274,7 @@ docker compose start ggl
 If `/data` is a host bind mount (or accessible from a host with `sqlite3` installed), take a consistent hot snapshot without stopping the server:
 
 ```sh
+umask 077
 sqlite3 /path/to/ggl-data/ggl.db ".backup '/path/to/backups/ggl-$(date -u +%Y%m%dT%H%M%SZ).db'"
 ```
 

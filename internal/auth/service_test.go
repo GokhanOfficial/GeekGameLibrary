@@ -470,3 +470,23 @@ func TestSetupTokenGuessesAreRateLimited(t *testing.T) {
 	}
 	t.Fatal("token guessing was never rate-limited")
 }
+
+func TestLoginLockoutIsLocalToClient(t *testing.T) {
+	f := newFixture(t)
+	f.addUser(t, "alice", "password-123", RoleUser)
+	cfg := DefaultLimiterConfig
+	cfg.Now = f.clock.Now
+	f.svc.limiter = NewLoginLimiter(cfg)
+	for range 6 {
+		if _, err := f.svc.Login(t.Context(), "192.0.2.1", "alice", "wrong"); !errors.Is(err, ErrInvalidCredentials) {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.svc.Login(t.Context(), "192.0.2.2", "ALICE", "password-123"); err != nil {
+		t.Fatal(err)
+	}
+	var rl *RateLimitedError
+	if _, err := f.svc.Login(t.Context(), "192.0.2.1", "alice", "password-123"); !errors.As(err, &rl) {
+		t.Fatalf("original client lockout lost: %v", err)
+	}
+}

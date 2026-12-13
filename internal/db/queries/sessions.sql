@@ -33,3 +33,11 @@ ORDER BY last_seen_at DESC, id DESC;
 
 -- name: DeleteExpiredSessions :execrows
 DELETE FROM sessions WHERE expires_at <= ?;
+
+-- name: PruneUserSessions :exec
+DELETE FROM sessions WHERE id IN (
+    SELECT s.id FROM sessions AS s
+    WHERE s.user_id = ? AND s.expires_at > ?
+    ORDER BY s.created_at DESC, s.id DESC
+    LIMIT -1 OFFSET 20
+);

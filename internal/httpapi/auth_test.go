@@ -339,3 +339,13 @@ func TestAPIResponsesAreNotCached(t *testing.T) {
 		t.Fatalf("Cache-Control = %q", hdr.Get("Cache-Control"))
 	}
 }
+
+func TestDisplayNameInvalidCharacters(t *testing.T) {
+	w := newWorld(t)
+	for _, r := range []rune{'\u202e', '\u200b', '\u2028', '\u2029'} {
+		st, body, _ := w.admin.call("PATCH", "/api/v1/me", map[string]string{"displayName": "a" + string(r) + "b"})
+		if st != 400 || errCode(body) != "display_name_chars" {
+			t.Errorf("%U: %d %v", r, st, body)
+		}
+	}
+}

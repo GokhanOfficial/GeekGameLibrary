@@ -87,7 +87,8 @@ UPDATE users SET default_group_id = ? WHERE id = ?;
 
 -- name: CreateGroupJoinRequest :exec
 INSERT OR IGNORE INTO group_join_requests (group_id, target_user_id, invited_by, created_at)
-VALUES (?, ?, ?, ?);
+SELECT sqlc.arg(group_id), sqlc.arg(target_user_id), sqlc.arg(invited_by), sqlc.arg(created_at)
+WHERE (SELECT count(*) FROM group_join_requests WHERE target_user_id = sqlc.arg(target_user_id)) < 20;
 
 -- Incoming join requests for a target user whose inviter is still an enabled
 -- owner of the group.

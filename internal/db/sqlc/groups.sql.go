@@ -62,7 +62,8 @@ func (q *Queries) CreateGroup(ctx context.Context, arg CreateGroupParams) (int64
 
 const createGroupJoinRequest = `-- name: CreateGroupJoinRequest :exec
 INSERT OR IGNORE INTO group_join_requests (group_id, target_user_id, invited_by, created_at)
-VALUES (?, ?, ?, ?)
+SELECT ?1, ?2, ?3, ?4
+WHERE (SELECT count(*) FROM group_join_requests WHERE target_user_id = ?2) < 20
 `
 
 type CreateGroupJoinRequestParams struct {

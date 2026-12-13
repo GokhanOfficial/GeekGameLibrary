@@ -134,17 +134,33 @@ func parsePageQuery(v url.Values) (q library.PageQuery, bad string) {
 	default:
 		return q, "locale"
 	}
-	for _, s := range splitList(v.Get("stores")) {
+	// The store allowlist also bounds the number of distinct stores.
+	for s := range strings.SplitSeq(v.Get("stores"), ",") {
+		if s == "" || slices.Contains(q.Stores, s) {
+			continue
+		}
 		if !slices.Contains(stores.All, stores.Store(s)) {
 			return q, "stores"
 		}
 		q.Stores = append(q.Stores, s)
 	}
-	for _, s := range splitList(v.Get("owners")) {
+	const maxOwners = 50
+	seen := make(map[int64]bool)
+	for s := range strings.SplitSeq(v.Get("owners"), ",") {
+		if s == "" {
+			continue
+		}
 		n, err := strconv.ParseInt(s, 10, 64)
 		if err != nil || n < 1 {
 			return q, "owners"
 		}
+		if seen[n] {
+			continue
+		}
+		if len(seen) >= maxOwners {
+			return q, "owners"
+		}
+		seen[n] = true
 		q.Owners = append(q.Owners, n)
 	}
 	q.Search = v.Get("q")
@@ -154,11 +170,6 @@ func parsePageQuery(v url.Values) (q library.PageQuery, bad string) {
 	}
 	q.HideObscure = hide
 	return q, ""
-}
-
-// splitList splits a comma-separated parameter, dropping empty items.
-func splitList(s string) []string {
-	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' })
 }
 
 // parseFlag reads an optional boolean parameter; unset is false.

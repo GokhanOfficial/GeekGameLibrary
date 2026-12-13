@@ -3,6 +3,7 @@
 package auth
 
 import (
+	"hash/maphash"
 	"net/netip"
 	"strings"
 	"sync"
@@ -28,7 +29,7 @@ type LimiterConfig struct {
 }
 
 // DefaultLimiterConfig is generous per IP (friends may share a NAT) and
-// strict per username.
+// strict per IP/username pair.
 var DefaultLimiterConfig = LimiterConfig{
 	IP:   LimitPolicy{FreeFailures: 20, BaseLockout: 30 * time.Second, MaxLockout: 15 * time.Minute, Forget: 6 * time.Hour},
 	User: LimitPolicy{FreeFailures: 5, BaseLockout: 30 * time.Second, MaxLockout: 15 * time.Minute, Forget: 6 * time.Hour},
@@ -46,17 +47,41 @@ var DefaultInviteLimiterConfig = LimiterConfig{
 const defaultMaxLimiterEntries = 10000
 
 // LoginLimiter tracks failed password checks in memory, per client IP and per
-// username, and locks keys out with exponential backoff. State is lost on
+// IP/username pair, and locks keys out with exponential backoff. State is lost on
 // restart, which is acceptable for an in-process limiter. Safe for concurrent
 // use.
 type LoginLimiter struct {
 	mu         sync.Mutex
-	ip, user   map[string]*limitEntry
+	ip, user   limitTable
 	inIP       map[string]int // in-flight reservations per IP key
-	inUser     map[string]int // in-flight reservations per username key
+	inUser     map[string]int // in-flight reservations per IP/username pair
 	cfg        LimiterConfig
 	now        func() time.Time
 	maxEntries int
+}
+
+// Keep live counters under pressure. New keys share a bounded set of
+// overflow buckets selected with a process-private hash. A successful
+// attempt never clears a shared bucket on behalf of unrelated clients.
+type limitTable struct {
+	entries   map[string]*limitEntry
+	overflow  [256]limitEntry
+	seed      maphash.Seed
+	nextSweep time.Time
+}
+
+func newLimitTable() limitTable {
+	return limitTable{entries: make(map[string]*limitEntry), seed: maphash.MakeSeed()}
+}
+
+func (t *limitTable) lookup(key string) *limitEntry {
+	if key == "" {
+		return nil
+	}
+	if e := t.entries[key]; e != nil {
+		return e
+	}
+	return &t.overflow[maphash.String(t.seed, key)%uint64(len(t.overflow))]
 }
 
 type limitEntry struct {
@@ -72,8 +97,8 @@ func NewLoginLimiter(cfg LimiterConfig) *LoginLimiter {
 		now = time.Now
 	}
 	return &LoginLimiter{
-		ip:         map[string]*limitEntry{},
-		user:       map[string]*limitEntry{},
+		ip:         newLimitTable(),
+		user:       newLimitTable(),
 		inIP:       map[string]int{},
 		inUser:     map[string]int{},
 		cfg:        cfg,
@@ -103,11 +128,14 @@ type Attempt struct {
 // lockout has expired. An empty ip or username skips that bucket. Callers
 // must settle the returned Attempt.
 func (l *LoginLimiter) Begin(ip, username string) (a *Attempt, retryAfter time.Duration, ok bool) {
+	return l.begin(limitKeys(ip, username))
+}
+
+func (l *LoginLimiter) begin(ik, uk string) (a *Attempt, retryAfter time.Duration, ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	ik, uk := ipKey(ip), userKey(username)
-	e1, e2 := l.ip[ik], l.user[uk]
+	e1, e2 := l.ip.lookup(ik), l.user.lookup(uk)
 	for _, e := range []*limitEntry{e1, e2} {
 		if e != nil && now.Before(e.lockedUntil) {
 			retryAfter = max(retryAfter, e.lockedUntil.Sub(now))
@@ -187,7 +215,7 @@ func (a *Attempt) Fail() {
 	a.l.recordFail(a.ip, a.user)
 }
 
-// Succeed settles the reservation as a success: it clears the username's
+// Succeed settles the reservation as a success: it clears the pair's
 // failures, and leaves the IP bucket to decay.
 func (a *Attempt) Succeed() {
 	if a == nil {
@@ -199,7 +227,7 @@ func (a *Attempt) Succeed() {
 		return
 	}
 	if a.user != "" {
-		delete(a.l.user, a.user)
+		delete(a.l.user.entries, a.user)
 	}
 }
 
@@ -217,7 +245,8 @@ func (l *LoginLimiter) Allow(ip, username string) (retryAfter time.Duration, ok 
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	for _, e := range []*limitEntry{l.ip[ipKey(ip)], l.user[userKey(username)]} {
+	ik, uk := limitKeys(ip, username)
+	for _, e := range []*limitEntry{l.ip.lookup(ik), l.user.lookup(uk)} {
 		if e != nil && now.Before(e.lockedUntil) {
 			retryAfter = max(retryAfter, e.lockedUntil.Sub(now))
 		}
@@ -229,25 +258,17 @@ func (l *LoginLimiter) Allow(ip, username string) (retryAfter time.Duration, ok 
 func (l *LoginLimiter) Fail(ip, username string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.recordFail(ipKey(ip), userKey(username))
+	l.recordFail(limitKeys(ip, username))
 }
 
 func (l *LoginLimiter) recordFail(ik, uk string) {
 	now := l.now()
 	if ik != "" {
-		l.fail(l.ip, ik, l.cfg.IP, now)
+		l.fail(&l.ip, ik, l.cfg.IP, now)
 	}
 	if uk != "" {
-		l.fail(l.user, uk, l.cfg.User, now)
+		l.fail(&l.user, uk, l.cfg.User, now)
 	}
-}
-
-// Succeed clears the username's failures. The IP bucket is left to decay so a
-// valid login cannot reset an attacker's IP budget.
-func (l *LoginLimiter) Succeed(username string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	delete(l.user, userKey(username))
 }
 
 // Sweep drops entries that are no longer locked and past their forget window.
@@ -255,40 +276,28 @@ func (l *LoginLimiter) Sweep() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	sweep(l.ip, l.cfg.IP, now)
-	sweep(l.user, l.cfg.User, now)
+	sweep(&l.ip, l.cfg.IP, now)
+	sweep(&l.user, l.cfg.User, now)
 }
 
 func (l *LoginLimiter) size() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return len(l.ip) + len(l.user)
+	return len(l.ip.entries) + len(l.user.entries)
 }
 
-func (l *LoginLimiter) fail(m map[string]*limitEntry, key string, p LimitPolicy, now time.Time) {
-	e := m[key]
-	if e != nil && now.Sub(e.lastFailure) >= p.Forget && !now.Before(e.lockedUntil) {
-		e = nil
+func (l *LoginLimiter) fail(t *limitTable, key string, p LimitPolicy, now time.Time) {
+	if len(t.entries) >= l.maxEntries && !now.Before(t.nextSweep) {
+		sweep(t, p, now)
+		t.nextSweep = now.Add(time.Second)
 	}
-	if e == nil {
-		if len(m) >= l.maxEntries {
-			sweep(m, p, now)
-			// Still full (spray of distinct keys): evict arbitrary unlocked
-			// entries rather than grow without bound.
-			for k, v := range m {
-				if len(m) < l.maxEntries {
-					break
-				}
-				if !now.Before(v.lockedUntil) {
-					delete(m, k)
-				}
-			}
-			if len(m) >= l.maxEntries {
-				return
-			}
-		}
+	e := t.lookup(key)
+	if !now.Before(e.lockedUntil) && now.Sub(e.lastFailure) >= p.Forget {
+		*e = limitEntry{}
+	}
+	if e.failures == 0 && len(t.entries) < l.maxEntries && t.entries[key] == nil {
 		e = &limitEntry{}
-		m[key] = e
+		t.entries[key] = e
 	}
 	e.failures++
 	e.lastFailure = now
@@ -301,20 +310,24 @@ func (l *LoginLimiter) fail(m map[string]*limitEntry, key string, p LimitPolicy,
 	}
 }
 
-func sweep(m map[string]*limitEntry, p LimitPolicy, now time.Time) {
-	for k, e := range m {
+func sweep(t *limitTable, p LimitPolicy, now time.Time) {
+	for k, e := range t.entries {
 		if !now.Before(e.lockedUntil) && now.Sub(e.lastFailure) >= p.Forget {
-			delete(m, k)
+			delete(t.entries, k)
 		}
 	}
 }
 
-func userKey(username string) string {
+func limitKeys(ip, username string) (string, string) {
+	ip = ipKey(ip)
 	username = strings.ToLower(strings.TrimSpace(username))
 	if len(username) > 64 {
 		username = username[:64]
 	}
-	return username
+	if username == "" {
+		return ip, ""
+	}
+	return ip, ip + "\x00" + username
 }
 
 // ipKey groups IPv6 clients by /64, since one host usually controls a whole

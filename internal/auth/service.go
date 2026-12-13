@@ -89,7 +89,7 @@ func (s *Service) SetupTokenRequired() bool { return s.setupToken }
 // per-IP one: an attacker cannot spread them over many addresses. The
 // returned attempt must be settled by the caller.
 func (s *Service) checkSetupToken(ip, token string) (*Attempt, error) {
-	att, retry, ok := s.limiter.Begin(ip, setupLimitKey)
+	att, retry, ok := s.limiter.begin(ipKey(ip), setupLimitKey)
 	if !ok {
 		return nil, &RateLimitedError{RetryAfter: retry}
 	}

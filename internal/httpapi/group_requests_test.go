@@ -273,3 +273,25 @@ func TestGroupJoinRequestRevokedOnTransferDisableAndInviteLinkJoin(t *testing.T)
 		t.Fatalf("pending request survived group invite link accept: %v", resp)
 	}
 }
+
+func TestPendingInboxCapOverHTTP(t *testing.T) {
+	w := newWorld(t)
+	alice, bob := w.newUser("alice"), w.newUser("bob")
+	var gid string
+	for range 21 {
+		gid = w.newGroup(alice, "Crew")
+		st, body, _ := alice.call("POST", "/api/v1/groups/"+gid+"/members", map[string]string{"username": "bob"})
+		if st != 202 || toJSON(body) != `{"status":"sent"}` {
+			t.Fatalf("send: %d %v", st, body)
+		}
+	}
+	st, body, _ := bob.call("GET", "/api/v1/group-requests", nil)
+	if st != 200 || len(body["requests"].([]any)) != 20 {
+		t.Fatalf("inbox: %d, want 20 requests", st)
+	}
+	for _, req := range body["requests"].([]any) {
+		if id2(req.(map[string]any)["groupId"]) == gid {
+			t.Fatal("21st request displaced an existing one")
+		}
+	}
+}

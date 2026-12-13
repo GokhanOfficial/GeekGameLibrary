@@ -33,22 +33,22 @@ func TestLimiterLocksUserWithExponentialBackoff(t *testing.T) {
 	}
 	// Fourth failure starts the lockout.
 	l.Fail("192.0.2.1", "alice")
-	ra, ok := l.Allow("192.0.2.9", "ALICE") // other IP, other case: same user
+	ra, ok := l.Allow("192.0.2.1", "ALICE") // same IP, case-insensitive username
 	if ok || ra != 30*time.Second {
 		t.Fatalf("after 4 failures: retry=%v ok=%v", ra, ok)
 	}
 	c.Advance(30 * time.Second)
-	if _, ok := l.Allow("192.0.2.9", "alice"); !ok {
+	if _, ok := l.Allow("192.0.2.1", "alice"); !ok {
 		t.Fatal("lockout should expire")
 	}
-	l.Fail("192.0.2.9", "alice")
-	if ra, _ := l.Allow("192.0.2.9", "alice"); ra != 60*time.Second {
+	l.Fail("192.0.2.1", "alice")
+	if ra, _ := l.Allow("192.0.2.1", "alice"); ra != 60*time.Second {
 		t.Fatalf("second lockout = %v, want 60s", ra)
 	}
 	for range 20 {
-		l.Fail("192.0.2.9", "alice")
+		l.Fail("192.0.2.1", "alice")
 	}
-	if ra, _ := l.Allow("192.0.2.9", "alice"); ra != 15*time.Minute {
+	if ra, _ := l.Allow("192.0.2.1", "alice"); ra != 15*time.Minute {
 		t.Fatalf("lockout must cap at 15m, got %v", ra)
 	}
 	// Other users are unaffected.
@@ -88,7 +88,11 @@ func TestLimiterSuccessResetsUser(t *testing.T) {
 	for range 3 {
 		l.Fail("192.0.2.1", "alice")
 	}
-	l.Succeed("alice")
+	a, _, ok := l.Begin("192.0.2.1", "alice")
+	if !ok {
+		t.Fatal("expected a free slot")
+	}
+	a.Succeed()
 	l.Fail("192.0.2.1", "alice")
 	if _, ok := l.Allow("192.0.2.1", "alice"); !ok {
 		t.Fatal("success must reset the user counter")
@@ -135,7 +139,7 @@ func TestLimiterReservationsCountInFlightAttempts(t *testing.T) {
 		}
 		held = append(held, a)
 	}
-	if _, ra, ok := beginRetry(l, "192.0.2.2", "alice"); ok || ra <= 0 {
+	if _, ra, ok := beginRetry(l, "192.0.2.1", "alice"); ok || ra <= 0 {
 		t.Fatalf("fifth parallel attempt: retry=%v ok=%v, want rejection with Retry-After", ra, ok)
 	}
 	// Other usernames from another IP are unaffected.
@@ -147,7 +151,7 @@ func TestLimiterReservationsCountInFlightAttempts(t *testing.T) {
 	// Releasing without a verdict frees the slot and records nothing.
 	held[0].Release()
 	held[0].Release() // idempotent
-	a, _, ok := l.Begin("192.0.2.2", "alice")
+	a, _, ok := l.Begin("192.0.2.1", "alice")
 	if !ok {
 		t.Fatal("released slot should be reusable")
 	}
@@ -156,12 +160,12 @@ func TestLimiterReservationsCountInFlightAttempts(t *testing.T) {
 	for _, h := range held[1:] {
 		h.Fail()
 	}
-	last, _, ok := l.Begin("192.0.2.2", "alice")
+	last, _, ok := l.Begin("192.0.2.1", "alice")
 	if !ok {
 		t.Fatal("the attempt after three free failures is still allowed")
 	}
 	last.Fail()
-	if _, ra, ok := beginRetry(l, "192.0.2.2", "alice"); ok || ra <= 0 {
+	if _, ra, ok := beginRetry(l, "192.0.2.1", "alice"); ok || ra <= 0 {
 		t.Fatalf("after the 4th failure: ok=%v retry=%v", ok, ra)
 	}
 }
@@ -215,5 +219,35 @@ func TestLimiterReservationsCountPerIP(t *testing.T) {
 	}
 	if l.inflightSize() != 0 {
 		t.Fatalf("in-flight bookkeeping leaked: %d", l.inflightSize())
+	}
+}
+
+func TestLimiterFullRetainsLiveCountersAndLimitsOverflow(t *testing.T) {
+	c := newClock()
+	l := testLimiter(c)
+	l.maxEntries = 1
+	for range 3 {
+		l.Fail("", "alice")
+	}
+	l.Fail("", "bob")
+	l.Fail("", "alice")
+	if _, ok := l.Allow("", "alice"); ok {
+		t.Error("live counter was reset")
+	}
+	for range 3 {
+		a, _, ok := l.Begin("", "bob")
+		if !ok {
+			t.Fatal("unexpected rejection")
+		}
+		a.Fail()
+	}
+	if _, _, ok := beginRetry(l, "", "bob"); ok {
+		t.Error("overflow attempts went untracked")
+	}
+	c.Advance(7 * time.Hour)
+	l.Fail("", "dave")
+	_, key := limitKeys("", "dave")
+	if l.size() != 1 || l.user.entries[key] == nil {
+		t.Error("stale entries were not reclaimed")
 	}
 }

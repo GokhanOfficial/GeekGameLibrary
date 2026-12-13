@@ -180,6 +180,25 @@ func (q *Queries) ListUserSessions(ctx context.Context, arg ListUserSessionsPara
 	return items, nil
 }
 
+const pruneUserSessions = `-- name: PruneUserSessions :exec
+DELETE FROM sessions WHERE id IN (
+    SELECT s.id FROM sessions AS s
+    WHERE s.user_id = ? AND s.expires_at > ?
+    ORDER BY s.created_at DESC, s.id DESC
+    LIMIT -1 OFFSET 20
+)
+`
+
+type PruneUserSessionsParams struct {
+	UserID    int64
+	ExpiresAt int64
+}
+
+func (q *Queries) PruneUserSessions(ctx context.Context, arg PruneUserSessionsParams) error {
+	_, err := q.db.ExecContext(ctx, pruneUserSessions, arg.UserID, arg.ExpiresAt)
+	return err
+}
+
 const touchSession = `-- name: TouchSession :exec
 UPDATE sessions SET last_seen_at = ?, expires_at = ? WHERE id = ?
 `

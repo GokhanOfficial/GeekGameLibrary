@@ -125,7 +125,13 @@ func (s *Sessions) Create(ctx context.Context, w http.ResponseWriter, r *http.Re
 	hash := hashToken(token)
 	now := s.opts.Now()
 	expires := now.Add(s.opts.TTL)
-	id, err := s.q.CreateSession(ctx, sqlc.CreateSessionParams{
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return CreatedSession{}, fmt.Errorf("auth: begin session: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	q := s.q.WithTx(tx)
+	id, err := q.CreateSession(ctx, sqlc.CreateSessionParams{
 		TokenHash:  hash,
 		UserID:     userID,
 		CreatedAt:  now.Unix(),
@@ -135,6 +141,12 @@ func (s *Sessions) Create(ctx context.Context, w http.ResponseWriter, r *http.Re
 	})
 	if err != nil {
 		return CreatedSession{}, fmt.Errorf("auth: create session: %w", err)
+	}
+	if err := q.PruneUserSessions(ctx, sqlc.PruneUserSessionsParams{UserID: userID, ExpiresAt: now.Unix()}); err != nil {
+		return CreatedSession{}, fmt.Errorf("auth: prune sessions: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return CreatedSession{}, fmt.Errorf("auth: commit session: %w", err)
 	}
 	csrf := s.csrfToken(hash)
 	s.setCookies(w, token, csrf)

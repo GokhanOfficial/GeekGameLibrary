@@ -58,16 +58,21 @@ func ValidateUsername(u string) error {
 }
 
 // ValidateDisplayName trims n and checks it is 1 to 64 characters without
-// control characters. It returns the trimmed name.
+// controls, formatting characters or line and paragraph separators.
 func ValidateDisplayName(n string) (string, error) {
+	raw := n
 	n = strings.TrimSpace(n)
 	if n == "" || !utf8.ValidString(n) || utf8.RuneCountInString(n) > DisplayNameMaxChars {
 		return "", &ValidationError{"displayName", "display_name_length", "Display name must be 1 to 64 characters."}
 	}
-	for _, r := range n {
-		if unicode.IsControl(r) {
+	for _, r := range raw {
+		if invalidDisplayRune(r) {
 			return "", &ValidationError{"displayName", "display_name_chars", "Display name contains invalid characters."}
 		}
 	}
 	return n, nil
+}
+
+func invalidDisplayRune(r rune) bool {
+	return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)
 }

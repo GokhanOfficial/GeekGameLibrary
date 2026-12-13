@@ -607,3 +607,28 @@ func TestResolveOwnedGroupsRevokesInvitesOfTransferredGroups(t *testing.T) {
 		t.Fatal("invites of a group whose ownership moved must be revoked")
 	}
 }
+
+func TestActorBudgets(t *testing.T) {
+	e := newEnv(t)
+	alice, bob := e.user("alice"), e.user("bob")
+	for range 30 {
+		e.group(alice, "Crew")
+	}
+	if _, err := e.svc.Create(t.Context(), alice, "One more"); err == nil {
+		t.Error("creation budget bypassed")
+	}
+	gid := e.group(bob, "Team")
+	for range 30 {
+		if err := e.svc.SendJoinRequest(t.Context(), bob, gid, "nobody"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.svc.SendJoinRequest(t.Context(), bob, gid, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if reqs, err := e.svc.ListJoinRequests(t.Context(), alice); err != nil || len(reqs) != 0 {
+		t.Error("send budget bypassed", err)
+	}
+	e.tm.Add(60)
+	e.add(bob, gid, "alice")
+}

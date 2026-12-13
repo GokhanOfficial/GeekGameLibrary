@@ -407,3 +407,22 @@ func TestClearCookiesExpiresPrefixedAndLegacyNames(t *testing.T) {
 		t.Fatalf("insecure clear sets %d cookies, want 2", n)
 	}
 }
+
+func TestSessionCapEvictsOldestPerUser(t *testing.T) {
+	f := newFixture(t)
+	alice := f.addUser(t, "alice", "password-123", RoleUser)
+	bob := f.addUser(t, "bob", "password-123", RoleUser)
+	f.login(t, bob)
+	var ids []int64
+	for range 21 {
+		_, _, s := f.login(t, alice)
+		ids = append(ids, s.ID)
+	}
+	got, err := f.sessions.List(t.Context(), alice)
+	if err != nil || len(got) != 20 || got[19].ID != ids[1] || got[0].ID != ids[20] {
+		t.Fatalf("after 21 logins: %d sessions, err=%v", len(got), err)
+	}
+	if other, err := f.sessions.List(t.Context(), bob); err != nil || len(other) != 1 {
+		t.Fatal("other user's session lost", err)
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -31,9 +32,32 @@ const NameMaxChars = 64
 
 // Service implements group operations.
 type Service struct {
-	db  *sql.DB
-	q   *sqlc.Queries
-	now func() time.Time
+	db             *sql.DB
+	q              *sqlc.Queries
+	now            func() time.Time
+	creates, sends actorBudget
+}
+
+// Each action has its own one-minute window. Count attempts before resolving
+// the target so the remaining budget reveals nothing about usernames.
+type actorBudget struct {
+	mu     sync.Mutex
+	reset  time.Time
+	counts map[int64]int
+}
+
+func (b *actorBudget) limited(userID int64, now time.Time) time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !now.Before(b.reset) {
+		b.reset = now.Add(time.Minute)
+		b.counts = make(map[int64]int)
+	}
+	if b.counts[userID] >= 30 {
+		return b.reset.Sub(now)
+	}
+	b.counts[userID]++
+	return 0
 }
 
 // New returns a Service. now defaults to time.Now.
@@ -130,6 +154,9 @@ func (s *Service) Create(ctx context.Context, userID int64, name string) (Summar
 		return Summary{}, err
 	}
 	now := s.now()
+	if retry := s.creates.limited(userID, now); retry > 0 {
+		return Summary{}, &auth.RateLimitedError{RetryAfter: retry}
+	}
 	var id int64
 	err = s.inTx(ctx, func(q *sqlc.Queries) error {
 		var err error
@@ -268,6 +295,9 @@ func (s *Service) SendJoinRequest(ctx context.Context, userID, groupID int64, us
 		}
 		if err := auth.ValidateUsername(username); err != nil {
 			return err
+		}
+		if s.sends.limited(userID, s.now()) > 0 {
+			return nil
 		}
 		u, err := q.GetUserByUsername(ctx, username)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && u.DisabledAt.Valid) {

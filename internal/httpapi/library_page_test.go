@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -129,5 +130,21 @@ func TestLibraryPageEndpoint(t *testing.T) {
 	}
 	if st, body, _ := c.call("GET", recent+"?hideObscure=maybe", nil); st != 400 || errCode(body) != "invalid_query" {
 		t.Errorf("recent bad flag: %d %v", st, body)
+	}
+}
+
+func TestPageQueryDistinctFilters(t *testing.T) {
+	v := url.Values{"owners": {"1,01,2,1"}, "stores": {strings.Repeat("steam,", 100) + "gog"}}
+	q, bad := parsePageQuery(v)
+	if bad != "" || len(q.Owners) != 2 || len(q.Stores) != 2 {
+		t.Fatalf("owners=%v stores=%d bad=%q", q.Owners, len(q.Stores), bad)
+	}
+	var ids []string
+	for i := 1; i <= 51; i++ {
+		ids = append(ids, fmt.Sprint(i))
+	}
+	v.Set("owners", strings.Join(ids, ","))
+	if _, bad := parsePageQuery(v); bad != "owners" {
+		t.Fatal("accepted 51 owners")
 	}
 }

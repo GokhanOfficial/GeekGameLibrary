@@ -43,7 +43,7 @@ func TestValidateDisplayName(t *testing.T) {
 	if n, err := ValidateDisplayName("  Gökhan  "); err != nil || n != "Gökhan" {
 		t.Fatalf("got %q %v", n, err)
 	}
-	for _, n := range []string{"", "   ", strings.Repeat("x", 65), "a\x00b", "a\nb"} {
+	for _, n := range []string{"", "   ", strings.Repeat("x", 65), "a\x00b", "a\nb", "a\u202eb", "a\u200bb", "a\u2028b", "a\u2029b", "a\u2028", "\u2029b"} {
 		if _, err := ValidateDisplayName(n); err == nil {
 			t.Errorf("ValidateDisplayName(%q) should fail", n)
 		}
