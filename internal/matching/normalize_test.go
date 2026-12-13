@@ -32,11 +32,13 @@ func TestNormalizeTable(t *testing.T) {
 		{"A Plague Tale: Innocence", "plague tale innocence"},
 		{"An Elder Scrolls Thing", "elder scrolls thing"},
 		{"The", "the"},
-		// roman numerals <-> digits
-		{"Grand Theft Auto V", "grand theft auto 5"},
+		// Single letters can be part of a name, even after the first token.
+		{"Grand Theft Auto V", "grand theft auto v"},
 		{"Grand Theft Auto 5", "grand theft auto 5"},
 		{"Final Fantasy VII", "final fantasy 7"},
-		{"Final Fantasy X-2", "final fantasy 10 2"},
+		{"Final Fantasy X-2", "final fantasy x 2"},
+		{"Mafia IV", "mafia 4"},
+		{"Final Fantasy IX", "final fantasy 9"},
 		{"Mafia III", "mafia 3"},
 		{"Doom II", "doom 2"},
 		{"Civilization XX", "civilization 20"},
@@ -89,7 +91,7 @@ func TestNormalizeTable(t *testing.T) {
 func TestNormalizeMatchesSameGame(t *testing.T) {
 	groups := [][]string{
 		{"The Witcher 3: Wild Hunt", "Witcher 3 - Wild Hunt", "THE WITCHER® 3: WILD HUNT - Game of the Year Edition"},
-		{"Grand Theft Auto V", "Grand Theft Auto 5", "Grand Theft Auto V: Premium Edition"},
+		{"Grand Theft Auto V", "Grand Theft Auto V: Premium Edition"},
 		{"Pokémon Quest", "Pokemon Quest"},
 		{"Sid Meier's Civilization VI", "Sid Meiers Civilization 6", "Sid Meier’s Civilization® VI"},
 	}
@@ -105,6 +107,11 @@ func TestNormalizeMatchesSameGame(t *testing.T) {
 
 func TestNormalizeKeepsDistinctGamesApart(t *testing.T) {
 	pairs := [][2]string{
+		{"Mega Man X", "Mega Man 10"},
+		{"Final Fantasy X", "Final Fantasy 10"},
+		{"Street Fighter V", "Street Fighter 5"},
+		{"Game i", "Game 1"},
+		{"i", "1"},
 		{"Borderlands 2", "Borderlands 3"},
 		{"Borderlands", "Borderlands 2"},
 		{"Borderlands 2", "Borderlands: The Pre-Sequel"},

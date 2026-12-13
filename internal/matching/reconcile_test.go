@@ -161,6 +161,25 @@ func TestLockedGamesAreNeverAdoptedOrAbsorbed(t *testing.T) {
 	}
 }
 
+func TestMatchAndReconcileKeepMegaManXSeparate(t *testing.T) {
+	h := newHarness(t)
+	x := h.epic("x", "Mega Man X")
+	ten := h.gog("10", "Mega Man 10")
+	h.sync()
+
+	assertSeparate := func() {
+		t.Helper()
+		gx, _, _ := h.gameOf(x)
+		g10, _, _ := h.gameOf(ten)
+		if gx == 0 || g10 == 0 || gx == g10 {
+			t.Fatalf("want two distinct games, got IDs %d and %d", gx, g10)
+		}
+	}
+	assertSeparate()
+	h.reconcile()
+	assertSeparate()
+}
+
 func TestReconcileDuplicates(t *testing.T) {
 	h := newHarness(t)
 	// One IGDB game, known under IGDB's name too.

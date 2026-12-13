@@ -21,7 +21,7 @@ import (
 // Steps: Unicode compatibility decomposition with accents dropped, lower
 // case, trademark symbols removed, apostrophes dropped, every other
 // punctuation mark treated as a space, "&" read as "and", a leading article
-// removed, roman numerals II to XX turned into digits, and trailing
+// removed, multi-letter Roman numerals through XX turned into digits, and trailing
 // packaging editions removed.
 //
 // Editions that are the same game with extra content are removed ("Game of
@@ -39,7 +39,7 @@ func Normalize(title string) string {
 		toks = toks[1:]
 	}
 	toks = stripEditions(toks)
-	for i := 1; i < len(toks); i++ { // never the first token: "X Rebirth" is not "10 Rebirth"
+	for i := 1; i < len(toks); i++ { // never convert the first token
 		if n, ok := romans[toks[i]]; ok {
 			toks[i] = n
 		}
@@ -93,8 +93,9 @@ func tokenize(title string) []string {
 	return strings.Fields(b.String())
 }
 
+// A single letter can be part of a name, as in "Mega Man X".
 var romans = map[string]string{
-	"ii": "2", "iii": "3", "iv": "4", "v": "5", "vi": "6", "vii": "7", "viii": "8", "ix": "9", "x": "10",
+	"ii": "2", "iii": "3", "iv": "4", "vi": "6", "vii": "7", "viii": "8", "ix": "9",
 	"xi": "11", "xii": "12", "xiii": "13", "xiv": "14", "xv": "15", "xvi": "16", "xvii": "17", "xviii": "18",
 	"xix": "19", "xx": "20",
 }
