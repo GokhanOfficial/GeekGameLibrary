@@ -2,10 +2,11 @@ name: Publish image
 
 on:
   push:
+    paths-ignore: ['**.md', 'docs/**', '.github/dependabot.yml']
     branches: [main]
     tags: ["v*"]
   schedule:
-    - cron: "0 1 * * 1" # Weekly Monday 01:00 UTC fresh base-image rebuild
+    - cron: "0 1 1 * *" # Monthly (1st, 01:00 UTC) fresh base-image rebuild
   workflow_dispatch:
 
 permissions:

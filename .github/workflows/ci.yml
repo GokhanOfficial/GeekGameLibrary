@@ -2,7 +2,9 @@ name: CI
 
 on:
   pull_request:
+    paths-ignore: ['**.md', 'docs/**', '.github/dependabot.yml']
   push:
+    paths-ignore: ['**.md', 'docs/**', '.github/dependabot.yml']
     branches: [main]
 
 permissions:
