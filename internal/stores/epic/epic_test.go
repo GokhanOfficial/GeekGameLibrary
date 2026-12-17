@@ -58,6 +58,10 @@ type fake struct {
 	catalogBatch  []int
 	catalogBearer []string
 	catalogExtra  map[string]map[string]any // namespace -> id -> item
+	// playtime
+	playtimePaths  []string
+	playtimeBearer []string
+	playtime       http.HandlerFunc
 }
 
 func newFake(t *testing.T) *fake {
@@ -72,6 +76,7 @@ func newFake(t *testing.T) *fake {
 	mux.HandleFunc("/account/api/oauth/token", f.handleToken)
 	mux.HandleFunc("/account/api/public/account/{id}", f.handleAccount)
 	mux.HandleFunc("/library/api/public/items", f.handleLibrary)
+	mux.HandleFunc("/library/api/public/playtime/", f.handlePlaytime)
 	mux.HandleFunc("/catalog/api/shared/namespace/{ns}/bulk/items", f.handleCatalog)
 	f.srv = httptest.NewServer(mux)
 	t.Cleanup(f.srv.Close)
@@ -192,6 +197,21 @@ func (f *fake) handleLibrary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.writeJSON(w, name)
+}
+
+func (f *fake) handlePlaytime(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r.Method != http.MethodGet {
+		f.t.Errorf("playtime: method %s, want GET", r.Method)
+	}
+	f.playtimePaths = append(f.playtimePaths, r.URL.RequestURI())
+	f.playtimeBearer = append(f.playtimeBearer, r.Header.Get("Authorization"))
+	if f.playtime != nil {
+		f.playtime(w, r)
+		return
+	}
+	f.writeJSON(w, "playtime.json")
 }
 
 func (f *fake) handleCatalog(w http.ResponseWriter, r *http.Request) {
@@ -445,7 +465,7 @@ func TestFetchLibraryValidToken(t *testing.T) {
 		alpha.CoverURL != "https://cdn1.epicgames.com/fake/alpha-tall.jpg" ||
 		alpha.HeroURL != "https://cdn1.epicgames.com/fake/alpha-wide.jpg" ||
 		alpha.LaunchRef != "com.epicgames.launcher://apps/nsalpha%3Aa0000000000000000000000000000001%3AAlphaApp?action=launch&silent=true" ||
-		alpha.StoreURL != "" || alpha.PlaytimeMinutes != nil || alpha.LastPlayedAt != nil {
+		alpha.StoreURL != "" || alpha.PlaytimeMinutes == nil || *alpha.PlaytimeMinutes != 12 || alpha.LastPlayedAt != nil {
 		t.Fatalf("alpha = %+v", alpha)
 	}
 	wantIDs := map[string]string{
@@ -463,6 +483,9 @@ func TestFetchLibraryValidToken(t *testing.T) {
 	if strings.Contains(string(alpha.Raw), "fake-") || strings.Contains(string(alpha.Raw), testAccountID) {
 		t.Fatalf("raw leaks secrets or account data: %s", alpha.Raw)
 	}
+	if strings.Contains(string(alpha.Raw), "playtime") || strings.Contains(string(alpha.Raw), "totalTime") {
+		t.Fatalf("raw includes playtime: %s", alpha.Raw)
+	}
 
 	beta := res.Items[1]
 	if beta.Title != "Beta Game" ||
@@ -474,12 +497,103 @@ func TestFetchLibraryValidToken(t *testing.T) {
 	if gamma.Title != "Gamma Game" || gamma.CoverURL != "" || gamma.HeroURL != "" {
 		t.Fatalf("gamma = %+v", gamma)
 	}
+	if beta.PlaytimeMinutes == nil || *beta.PlaytimeMinutes != 0 || gamma.PlaytimeMinutes != nil {
+		t.Fatal("expected explicit zero for Beta and unknown playtime for Gamma")
+	}
+	if !slices.Equal(f.playtimePaths, []string{"/library/api/public/playtime/account/" + testAccountID + "/all"}) ||
+		!slices.Equal(f.playtimeBearer, []string{"bearer fake-access-1"}) {
+		t.Fatal("expected one authenticated playtime request for the linked account")
+	}
 
 	for _, b := range append(f.libBearer, f.catalogBearer...) {
 		if b != "fake-access-1" {
 			t.Errorf("request used bearer %q", b)
 		}
 	}
+}
+
+func TestFetchPlaytimeRejectsNonArray(t *testing.T) {
+	for _, body := range []string{`null`, `{"message":"secret-detail-should-not-leak"}`} {
+		f := newFake(t)
+		f.playtime = func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(body))
+		}
+		_, err := f.connector().fetchPlaytime(t.Context(), "fake-access-1", "account/id?")
+		if !slices.Equal(f.playtimePaths, []string{"/library/api/public/playtime/account/account%2Fid%3F/all"}) {
+			t.Fatal("account ID must be escaped as one path segment")
+		}
+		if !errors.Is(err, stores.ErrUpstream) {
+			t.Fatalf("err = %v, want ErrUpstream for non-array playtime", err)
+		}
+		assertNoLeak(t, err, f)
+	}
+}
+
+func TestFetchLibraryPlaytimeBestEffort(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"unavailable", http.StatusInternalServerError, "secret-detail-should-not-leak"},
+		{"unauthorized", http.StatusUnauthorized, ""},
+		{"forbidden", http.StatusForbidden, ""},
+		{"not found", http.StatusNotFound, ""},
+		{"rate limited", http.StatusTooManyRequests, ""},
+		{"malformed", http.StatusOK, `[{"artifactId":"AlphaApp","totalTime":60},`},
+		{"empty", http.StatusOK, `[]`},
+		{"invalid entries", http.StatusOK, `[null,42,{"artifactId":"AlphaApp"},{"artifactId":"BetaApp","totalTime":null},
+			{"artifactId":"GammaApp","totalTime":-1},{"artifactId":"AlphaApp","totalTime":1e999},
+			{"artifactId":"BetaApp","totalTime":1e30}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake(t)
+			f.playtime = func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}
+			blob := credsBlob(t, "fake-access-1", "fake-refresh-1", testNow.Add(time.Hour))
+			res, err := f.connector().FetchLibrary(t.Context(), acct, blob)
+			if err != nil || len(res.Items) != 3 || len(f.playtimePaths) != 1 || len(f.grants) != 0 {
+				t.Fatalf("err = %v, items = %d, playtime calls = %d, grants = %v", err, len(res.Items), len(f.playtimePaths), f.grants)
+			}
+			for _, it := range res.Items {
+				if it.PlaytimeMinutes != nil || it.LastPlayedAt != nil {
+					t.Errorf("unexpected play history for %s", it.ProductID)
+				}
+			}
+		})
+	}
+}
+
+func TestFetchLibrarySkipsPlaytimeWithoutAccountID(t *testing.T) {
+	f := newFake(t)
+	blob, err := (credentials{AccessToken: "fake-access-1", RefreshToken: "fake-refresh-1", AccessExpiresAt: testNow.Add(time.Hour)}).marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := f.connector().FetchLibrary(t.Context(), acct, blob)
+	if err != nil || len(res.Items) != 3 || len(f.playtimePaths) != 0 {
+		t.Fatalf("err = %v, items = %d, playtime calls = %d", err, len(res.Items), len(f.playtimePaths))
+	}
+	for _, it := range res.Items {
+		if it.PlaytimeMinutes != nil {
+			t.Errorf("unexpected playtime for %s", it.ProductID)
+		}
+	}
+}
+
+func TestFetchLibraryCanceledDuringPlaytime(t *testing.T) {
+	f := newFake(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f.playtime = func(http.ResponseWriter, *http.Request) { cancel() }
+	blob := credsBlob(t, "", "fake-refresh-1", time.Time{})
+	res, err := f.connector().FetchLibrary(ctx, acct, blob)
+	if !errors.Is(err, context.Canceled) || len(res.Items) != 0 || res.Credentials == nil {
+		t.Fatalf("err = %v, items = %d, rotated = %v", err, len(res.Items), res.Credentials != nil)
+	}
+	assertNoLeak(t, err, f)
 }
 
 func TestFetchLibraryRefreshesNearExpiry(t *testing.T) {
@@ -507,6 +621,9 @@ func TestFetchLibraryRefreshesNearExpiry(t *testing.T) {
 		if b != "fake-access-2" {
 			t.Errorf("library used bearer %q after refresh", b)
 		}
+	}
+	if !slices.Equal(f.playtimeBearer, []string{"bearer fake-access-2"}) {
+		t.Error("playtime did not use the refreshed token")
 	}
 	if len(res.Items) != 3 {
 		t.Fatalf("items = %d", len(res.Items))

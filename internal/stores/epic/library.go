@@ -142,13 +142,24 @@ func (c *Connector) FetchLibrary(ctx context.Context, _ stores.AccountRef, blob 
 		return fail(err)
 	}
 
+	// Playtime is optional. Even a 401 here must not trigger a refresh.
+	// The final context check still propagates caller cancellation.
+	var playtime map[string]int64
+	if cr.AccountID != "" {
+		playtime, _ = c.fetchPlaytime(ctx, cr.AccessToken, cr.AccountID)
+	}
+
 	items := make([]stores.OwnedItem, 0, len(entries))
 	for _, e := range entries {
 		ci, ok := catalog[e.key()]
 		if !ok || !isGame(ci) {
 			continue
 		}
-		items = append(items, buildItem(e, ci))
+		item := buildItem(e, ci)
+		if minutes, ok := playtime[e.appName]; ok {
+			item.PlaytimeMinutes = &minutes
+		}
+		items = append(items, item)
 	}
 	if err := ctx.Err(); err != nil {
 		return fail(err)

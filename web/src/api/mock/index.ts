@@ -229,6 +229,8 @@ export function installMockApi(): void {
     for (const [u, s] of own) byUser.set(u, [...(byUser.get(u) ?? []), s])
     const myStores = STORES.filter((s) => game.own.some(([u, st]) => u === ME_ID && st === s))
     const played = own.filter((o) => o[2] != null)
+    // Epic reports playtime totals but never a last-played time, so only Steam entries count.
+    const steamPlayed = played.some((o) => o[1] === 'steam')
     const lastIn = memberIds.includes(game.lastBy)
     return {
       id: game.id,
@@ -243,7 +245,9 @@ export function installMockApi(): void {
       mine: myStores.length > 0,
       myStores,
       playtimeMinutes: played.length ? played.reduce((t, o) => t + (o[2] ?? 0), 0) : null,
-      lastPlayedAt: new Date(now - (lastIn ? game.lastHours : game.lastHours + 720) * HOUR).toISOString(),
+      lastPlayedAt: steamPlayed
+        ? new Date(now - (lastIn ? game.lastHours : game.lastHours + 720) * HOUR).toISOString()
+        : null,
       genres: game.genres,
       releaseYear: game.year,
       summary: game.summary,
@@ -443,7 +447,7 @@ export function installMockApi(): void {
                 store,
                 accountName: o.userId === ME_ID ? (accounts.find((a) => a.store === store)?.displayName ?? null) : null,
                 playtimeMinutes: minutes ?? null,
-                lastPlayedAt: minutes != null ? card.lastPlayedAt : null,
+                lastPlayedAt: store === 'steam' && minutes != null ? card.lastPlayedAt : null,
                 launchUrl: o.userId === ME_ID ? launchUrl(store, game) : null,
               })),
           }

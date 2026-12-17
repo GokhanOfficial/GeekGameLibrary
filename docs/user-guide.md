@@ -181,7 +181,7 @@ Click a game (or press `Enter`) to open its detail panel:
 - **Games you own** show a **Play** / **Open with \<store\>** button using the store's desktop launcher URI (`steam://`, `com.epicgames.launcher://`, `goggalaxy://`, etc.). **These links require the corresponding desktop store client to be installed** on your computer; your browser will ask permission before opening the launcher.
 - **Games you don't own** show who in the group owns them and provide links to the game's store page.
 
-When IGDB has data for a game, the panel also shows its **Time to beat**: main story, main + extras and completionist, with the number of players behind the figures (marked **limited data** below five). If Steam reports your playtime, a bar compares it with the main + extras time, or the main story time when that is all there is. **Search on HowLongToBeat** only opens that site in a new tab; nothing is fetched from it.
+When IGDB has data for a game, the panel also shows its **Time to beat**: main story, main + extras and completionist, with the number of players behind the figures (marked **limited data** below five). If Steam or Epic reports your playtime, a bar compares it with the main + extras time, or the main story time when that is all there is. **Search on HowLongToBeat** only opens that site in a new tab; nothing is fetched from it.
 
 ---
 
@@ -216,7 +216,7 @@ GeekGameLibrary is designed so friends only see what is needed for pooled librar
 - **What group members can see:**
   - Your display name and chosen avatar color.
   - Which games you own (unless hidden by you) and which store(s) you own them on.
-  - Your Steam playtime and recent play timestamps (when Steam reports them).
+  - Your Steam playtime and recent play timestamps (when Steam reports them), and your Epic playtime totals.
 - **What group members can never see:**
   - Your store credentials, OAuth tokens, or Steam Web API keys.
   - Your store account names (shown only to you inside a game's detail panel).

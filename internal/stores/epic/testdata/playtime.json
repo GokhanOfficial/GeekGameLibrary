@@ -1,0 +1,8 @@
+[
+  {"artifactId": "AlphaApp", "totalTime": 120},
+  {"artifactId": "NotOwned", "totalTime": 3600},
+  {"artifactId": "GammaApp", "totalTime": "300"},
+  {"artifactId": "BetaApp", "totalTime": 0},
+  {"artifactId": "AlphaApp", "totalTime": 779.5},
+  {"artifactId": "AlphaApp", "totalTime": 60}
+]

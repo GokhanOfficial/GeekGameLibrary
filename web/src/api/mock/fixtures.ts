@@ -44,7 +44,7 @@ export const MOCK_GROUPS: MockGroup[] = [
   },
 ]
 
-/** [userId, store, steam playtime in minutes] */
+/** [userId, store, playtime in minutes]; Steam and Epic report totals, other stores omit it */
 export type Ownership = [number, Store, number?]
 
 export type MockGame = {
@@ -53,7 +53,7 @@ export type MockGame = {
   year: number
   genres: string[]
   own: Ownership[]
-  /** hours since the most recent play */
+  /** hours since the most recent play (Steam only; Epic reports no last-played time) */
   lastHours: number
   lastBy: number
   summary: string
@@ -77,7 +77,7 @@ const g = (
 
 // Users: 1 Deniz, 2 Ali, 3 Zeynep, 4 Mert, 5 Ece
 export const MOCK_GAMES: MockGame[] = [
-  g(1145360, 'Hades', 2020, ['Roguelike', 'Action'], [[1, 'steam', 4380], [3, 'epic']], 20, 1, 'A fast-paced roguelike where Zagreus fights his way out of the underworld. Every death moves the story forward.'),
+  g(1145360, 'Hades', 2020, ['Roguelike', 'Action'], [[1, 'steam', 4380], [3, 'epic', 900]], 20, 1, 'A fast-paced roguelike where Zagreus fights his way out of the underworld. Every death moves the story forward.'),
   g(413150, 'Stardew Valley', 2016, ['Simulation', 'Co-op'], [[1, 'gog'], [2, 'steam', 9120], [3, 'steam', 15400], [4, 'steam', 2200], [5, 'steam', 6000]], 30, 3, 'Revive your grandfather’s farm: plant, harvest, fish and make friends in town. Up to four-player co-op.'),
   g(367520, 'Hollow Knight', 2017, ['Metroidvania'], [[1, 'steam', 3100], [4, 'amazon']], 400, 1, 'A hand-drawn metroidvania set in the depths of Hallownest, the abandoned kingdom of bugs.'),
   g(1091500, 'Cyberpunk 2077', 2020, ['RPG', 'Open world'], [[2, 'gog'], [4, 'steam', 5400]], 9, 4, 'An open-world RPG in Night City, played as the mercenary V. Your choices change how the city sees you.'),
@@ -91,12 +91,12 @@ export const MOCK_GAMES: MockGame[] = [
   g(632470, 'Disco Elysium', 2019, ['RPG', 'Story'], [[3, 'steam', 2400], [5, 'gog']], 600, 3, 'A dialogue-driven RPG about an amnesiac detective. No fights, just thoughts, dice and consequences.'),
   g(646570, 'Slay the Spire', 2019, ['Deckbuilder', 'Roguelike'], [[1, 'epic'], [2, 'steam', 5300]], 120, 2, 'A deckbuilding roguelike. Climb the spire and choose your cards and relics wisely.'),
   g(268910, 'Cuphead', 2017, ['Platformer', 'Co-op'], [[4, 'steam', 900], [2, 'gog']], 1300, 4, 'Brutal boss fights straight out of 1930s cartoons. Two-player co-op.'),
-  g(504230, 'Celeste', 2018, ['Platformer'], [[1, 'epic'], [3, 'steam', 1900]], 2000, 3, 'Madeline’s climb up Celeste Mountain: precise platforming and a heartfelt story.'),
+  g(504230, 'Celeste', 2018, ['Platformer'], [[1, 'epic', 600], [3, 'steam', 1900]], 2000, 3, 'Madeline’s climb up Celeste Mountain: precise platforming and a heartfelt story.'),
   g(381210, 'Dead by Daylight', 2016, ['Horror', 'Multiplayer'], [[2, 'epic'], [4, 'steam', 7400]], 14, 4, 'Four try to escape, one tries to hunt. Asymmetric multiplayer horror.'),
   g(239140, 'Dying Light', 2015, ['Horror', 'Co-op'], [[1, 'steam', 2500], [4, 'steam', 1800], [2, 'amazon']], 220, 1, 'Parkour and survival in zombie-infested Harran. Everything changes at night.'),
   g(945360, 'Among Us', 2018, ['Party', 'Multiplayer'], [[1, 'steam', 600], [2, 'steam', 300], [3, 'epic'], [4, 'steam', 450]], 150, 3, 'There is an impostor aboard. Finish your tasks and find who is lying in the meeting.'),
   g(1174180, 'Red Dead Redemption 2', 2019, ['Action', 'Open world'], [[3, 'steam', 6800]], 40, 3, 'The story of Arthur Morgan and the Van der Linde gang in a collapsing Wild West of 1899.'),
-  g(271590, 'Grand Theft Auto V', 2015, ['Action', 'Open world'], [[1, 'epic'], [2, 'steam', 15000], [4, 'epic'], [5, 'steam']], 100, 2, 'Three criminals’ intertwined stories in Los Santos, plus a huge online mode.'),
+  g(271590, 'Grand Theft Auto V', 2015, ['Action', 'Open world'], [[1, 'epic', 2400], [1, 'steam', 1800], [2, 'steam', 15000], [4, 'epic', 3100], [5, 'steam']], 100, 2, 'Three criminals’ intertwined stories in Los Santos, plus a huge online mode.'),
   g(435150, 'Divinity: Original Sin 2', 2017, ['RPG', 'Tactics'], [[1, 'gog'], [3, 'steam', 4100]], 1600, 3, 'A fantasy RPG of turn-based tactical combat and free choices. Four-player co-op.'),
   g(1245620, 'Elden Ring', 2022, ['Action RPG', 'Open world'], [[1, 'steam', 9600], [2, 'steam', 7200], [4, 'steam', 4300]], 7, 1, 'An open-world action RPG in the Lands Between. Hard, mysterious and open to exploration.'),
   g(990080, 'Hogwarts Legacy', 2023, ['Action', 'Open world'], [[5, 'steam', 2200], [3, 'steam', 1700]], 300, 3, 'Write your own wizard story in 1800s Hogwarts.'),
@@ -106,7 +106,7 @@ export const MOCK_GAMES: MockGame[] = [
   g(394360, 'Hearts of Iron IV', 2016, ['Strategy'], [[2, 'steam', 18000]], 60, 2, 'Lead a nation through the Second World War: production, front lines, diplomacy.'),
   g(588650, 'Dead Cells', 2018, ['Roguelite', 'Action'], [[1, 'amazon'], [4, 'gog']], 700, 1, 'A metroidvania and roguelite hybrid in an ever-changing castle, with fluid action.'),
   g(1794680, 'Vampire Survivors', 2022, ['Roguelite', 'Co-op'], [[1, 'steam', 1900], [2, 'steam', 2400], [3, 'steam', 800], [4, 'steam', 1100]], 22, 2, 'Survive with a single button; upgrades pile up as the screen fills. Has local co-op.'),
-  g(264710, 'Subnautica', 2018, ['Survival', 'Exploration'], [[1, 'epic'], [3, 'epic'], [5, 'steam', 3300]], 500, 5, 'You crashed on an alien ocean planet. Dive deep, build a base, survive.'),
+  g(264710, 'Subnautica', 2018, ['Survival', 'Exploration'], [[1, 'epic', 1200], [3, 'epic'], [5, 'steam', 3300]], 500, 5, 'You crashed on an alien ocean planet. Dive deep, build a base, survive.'),
   g(900001, 'Star Cube Clicker', 2016, ['Indie', 'Casual'], [[1, 'steam', 273]], 9000, 1, 'Minimalist bundle filler with trading cards.', true),
   g(900002, 'Cosmic Space Mess', 2016, ['Shooter', 'Indie'], [[1, 'steam', 274], [2, 'steam', 245]], 9500, 2, 'Barely known space arcade micro-game.', true),
   g(900003, 'Dollar Pixel Run', 2017, ['Action', 'Indie'], [[2, 'steam', 210]], 10000, 2, 'Obscure bargain-bin platformer.', true),
