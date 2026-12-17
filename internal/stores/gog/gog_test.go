@@ -533,6 +533,38 @@ func TestFetchLibraryRefreshInvalidGrant(t *testing.T) {
 	assertNoLeak(t, err, f)
 }
 
+// Only a 400/401 from the token endpoint means the grant is bad. GOG failing
+// (5xx) or being unreachable must not force a re-link (mirrors lutris
+// 4088cf9: keep credentials when the refresh cannot reach GOG).
+func TestFetchLibraryRefreshTransientFailureKeepsLink(t *testing.T) {
+	t.Run("server error", func(t *testing.T) {
+		f := newFake(t)
+		f.refreshStatus = http.StatusServiceUnavailable
+		blob := credsBlob(t, "fake-access-stale", "fake-refresh-1", testNow.Add(-time.Hour))
+		res, err := f.connector().FetchLibrary(context.Background(), acct, blob)
+		if errors.Is(err, stores.ErrNeedsReauth) || !errors.Is(err, stores.ErrUpstream) {
+			t.Fatalf("err = %v, want ErrUpstream without ErrNeedsReauth", err)
+		}
+		if len(res.Items) != 0 || res.Credentials != nil {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		assertNoLeak(t, err, f)
+	})
+	t.Run("unreachable", func(t *testing.T) {
+		f := newFake(t)
+		c := f.connector()
+		f.srv.Close()
+		blob := credsBlob(t, "fake-access-stale", "fake-refresh-1", testNow.Add(-time.Hour))
+		res, err := c.FetchLibrary(context.Background(), acct, blob)
+		if err == nil || errors.Is(err, stores.ErrNeedsReauth) {
+			t.Fatalf("err = %v, want a non-reauth error", err)
+		}
+		if len(res.Items) != 0 || res.Credentials != nil {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+	})
+}
+
 func TestFetchLibraryUnauthorizedRetriesOnce(t *testing.T) {
 	t.Run("refresh fixes it", func(t *testing.T) {
 		f := newFake(t)

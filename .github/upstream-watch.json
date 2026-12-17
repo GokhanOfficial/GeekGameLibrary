@@ -25,7 +25,7 @@
     {
       "name": "HeroicGamesLauncher",
       "repo": "Heroic-Games-Launcher/HeroicGamesLauncher",
-      "commit": "2da1f0db2ac66ce8664112e5a57ed571c0987bdc",
+      "commit": "949e7cb620ba1e46b4a16755bdbd3f2e5846ba86",
       "paths": [
         "src/backend/storeManagers/gog/library.ts",
         "src/backend/storeManagers/legendary/library.ts",
@@ -48,7 +48,7 @@
     {
       "name": "lutris",
       "repo": "lutris/lutris",
-      "commit": "3a978864098032ba31506f6cdfc551eb4c67a085",
+      "commit": "1963779003e1c980ed667736042ed8dd749ae101",
       "paths": ["lutris/services/gog.py"],
       "ported_to": "internal/stores/gog"
     }
