@@ -29,6 +29,7 @@
       "paths": [
         "src/backend/storeManagers/gog/library.ts",
         "src/backend/storeManagers/legendary/library.ts",
+        "src/backend/storeManagers/legendary/playtime.ts",
         "src/backend/storeManagers/nile/library.ts"
       ],
       "ported_to": "internal/stores/{gog,epic,amazon}"

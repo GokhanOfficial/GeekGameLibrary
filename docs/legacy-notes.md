@@ -18,7 +18,7 @@ Knowledge carried over from the legacy prototype (git tag `legacy-v0`) and from 
 - Library: `GET https://library-service.live.use1a.on.epicgames.com/library/api/public/items?includeMetadata=true`, paginated by `cursor`. Large libraries need generous timeouts.
 - Metadata: catalog bulk items by namespace and id; `keyImages` types `DieselGameBoxTall` (portrait) and `DieselGameBox` / `Thumbnail` / `OfferImageWide` (landscape).
 - Filter out non-game entitlements (Unreal/Fab assets, DLC without a base game).
-- No playtime is available.
+- `GET https://library-service.live.use1a.on.epicgames.com/library/api/public/playtime/account/{accountId}/all` uses `Authorization: Bearer <access token>` and returns an array of `{"artifactId": string, "totalTime": number}` objects. Match `artifactId` to the library record's `appName` and convert seconds to whole minutes. Sync reads totals on a best-effort basis. Missing entries and failed requests leave stored playtime unchanged. Epic supplies no last-played timestamp.
 - Epic rotates launcher parameters occasionally; legendary has an update path for this.
 
 ## GOG (reference: heroic-gogdl `gogdl/auth.py`, `gogdl/api.py`)

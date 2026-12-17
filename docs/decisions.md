@@ -27,7 +27,8 @@ The same game appears once, with owner avatars and store icons on its card. Filt
 A user can link several accounts per store. A store account (store plus external id) can be linked by only one user in the instance.
 
 **D7. MVP scope.**
-In: accounts and groups, the four store connectors, manual and periodic sync, unified library (grid and list, search, filters), game detail, group library with ownership info, launch links, Steam playtime, admin panel, EN and TR UI, light and dark themes, mobile layout.
+In: accounts and groups, the four store connectors, manual and periodic sync, unified library (grid and list, search, filters), game detail, group library with ownership info, launch links, Steam and Epic playtime, admin panel, EN and TR UI, light and dark themes, mobile layout.
+Epic playtime (owner decision, 2026-12): read-only totals from Epic's library-service playtime endpoint, fetched best-effort during sync; a failed fetch never fails the sync or clears stored playtime. Epic reports no last-played time, and GGL never posts play sessions back to Epic.
 Later (long-term plan): wishlist and price tracking, achievements, installed-game detection, notifications, more stores.
 
 ## Accounts and access
