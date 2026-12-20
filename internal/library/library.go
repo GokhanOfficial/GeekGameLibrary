@@ -219,8 +219,6 @@ type ownRow struct {
 	playtime   sql.NullInt64
 	lastPlayed sql.NullInt64
 	hidden     bool
-	// Set by loadRows only, for Recent.
-	account, firstSeen int64
 	// Detail-only fields.
 	accountName, launchRef, storeURL string
 }
@@ -228,84 +226,91 @@ type ownRow struct {
 type scopeData struct {
 	name    string
 	members []sqlc.LibGroupMembersRow
-	rows    []ownRow
+	rows    []sqlc.LibGroupRowsRow
 }
 
 func (s *Service) loadRows(ctx context.Context, userID int64, sc Scope) (scopeData, error) {
-	var d scopeData
-	if !sc.Group {
-		me, err := s.q.LibUserBrief(ctx, userID)
-		if err != nil {
-			return d, fmt.Errorf("library: user: %w", err)
-		}
-		d.members = []sqlc.LibGroupMembersRow{{ID: me.ID, DisplayName: me.DisplayName, AvatarHue: me.AvatarHue}}
-		rows, err := s.q.LibPersonalRows(ctx, userID)
-		if err != nil {
-			return d, fmt.Errorf("library: rows: %w", err)
-		}
-		d.rows = make([]ownRow, len(rows))
-		for i, r := range rows {
-			d.rows[i] = ownRow{game: r.GameID.Int64, user: r.UserID, store: r.Store, playtime: r.PlaytimeMinutes, lastPlayed: r.LastPlayedAt,
-				account: r.AccountID, firstSeen: r.FirstSeenAt}
-		}
-		return d, nil
-	}
-	g, err := s.q.LibGroupName(ctx, sqlc.LibGroupNameParams{ID: sc.GroupID, UserID: userID})
-	if errors.Is(err, sql.ErrNoRows) {
-		return d, ErrNotFound
-	}
+	d, err := s.loadScopeMeta(ctx, userID, sc)
 	if err != nil {
-		return d, fmt.Errorf("library: group: %w", err)
+		return d, err
 	}
-	d.name = g.Name
-	if d.members, err = s.q.LibGroupMembers(ctx, sc.GroupID); err != nil {
-		return d, fmt.Errorf("library: members: %w", err)
+	if sc.Group {
+		d.rows, err = s.q.LibGroupRows(ctx, sc.GroupID)
+	} else {
+		var rows []sqlc.LibPersonalRowsRow
+		rows, err = s.q.LibPersonalRows(ctx, userID)
+		d.rows = make([]sqlc.LibGroupRowsRow, len(rows))
+		for i, r := range rows {
+			d.rows[i] = sqlc.LibGroupRowsRow(r)
+		}
 	}
-	rows, err := s.q.LibGroupRows(ctx, sc.GroupID)
 	if err != nil {
 		return d, fmt.Errorf("library: rows: %w", err)
-	}
-	d.rows = make([]ownRow, len(rows))
-	for i, r := range rows {
-		d.rows[i] = ownRow{game: r.GameID.Int64, user: r.UserID, store: r.Store, playtime: r.PlaytimeMinutes, lastPlayed: r.LastPlayedAt, hidden: r.Hidden != 0,
-			account: r.AccountID, firstSeen: r.FirstSeenAt}
 	}
 	return d, nil
 }
 
-// agg accumulates the visible owners of one game.
-type agg struct {
-	owners        map[int64]map[string]bool // visible owners and their stores
-	ownerPlaytime map[int64]int64           // visible playtime per owner (for obscure protection)
-	mine          map[string]bool           // the viewer's stores, hidden or not
-	playtime      int64
-	hasPlay       bool
-	lastPlayed    int64
-	hasLast       bool
+type storeMask uint8
+
+func storeBit(store string) storeMask {
+	for i, st := range stores.All {
+		if string(st) == store {
+			return 1 << i
+		}
+	}
+	return 0
 }
 
-func newAgg() *agg {
-	return &agg{
-		owners:        map[int64]map[string]bool{},
-		ownerPlaytime: map[int64]int64{},
-		mine:          map[string]bool{},
+func (set storeMask) list() []string {
+	out := make([]string, 0, len(stores.All))
+	for i, st := range stores.All {
+		if set&(1<<i) != 0 {
+			out = append(out, string(st))
+		}
 	}
+	return out
+}
+
+type owner struct {
+	user, playtime int64
+	stores         storeMask
+}
+
+// agg accumulates the visible owners of one game.
+type agg struct {
+	owners               []owner
+	mine, visibleStores  storeMask
+	playtime, lastPlayed int64
+	hasPlay, hasLast     bool
+}
+
+func (a *agg) owner(user int64) *owner {
+	for i := range a.owners {
+		if a.owners[i].user == user {
+			return &a.owners[i]
+		}
+	}
+	return nil
 }
 
 func (a *agg) add(r ownRow, viewer int64) {
+	bit := storeBit(r.store)
 	if r.user == viewer {
-		a.mine[r.store] = true
+		a.mine |= bit
 	}
 	if r.hidden {
 		return
 	}
-	if a.owners[r.user] == nil {
-		a.owners[r.user] = map[string]bool{}
+	a.visibleStores |= bit
+	o := a.owner(r.user)
+	if o == nil {
+		a.owners = append(a.owners, owner{user: r.user})
+		o = &a.owners[len(a.owners)-1]
 	}
-	a.owners[r.user][r.store] = true
+	o.stores |= bit
 	if r.playtime.Valid {
 		a.playtime += r.playtime.Int64
-		a.ownerPlaytime[r.user] += r.playtime.Int64
+		o.playtime += r.playtime.Int64
 		a.hasPlay = true
 	}
 	if r.lastPlayed.Valid && r.lastPlayed.Int64 > 0 && (!a.hasLast || r.lastPlayed.Int64 > a.lastPlayed) {
@@ -315,10 +320,8 @@ func (a *agg) add(r ownRow, viewer int64) {
 
 func (a *agg) maxOwnerPlaytime() int64 {
 	var best int64
-	for _, pt := range a.ownerPlaytime {
-		if pt > best {
-			best = pt
-		}
+	for _, o := range a.owners {
+		best = max(best, o.playtime)
 	}
 	return best
 }
@@ -329,6 +332,11 @@ func (a *agg) visible() bool { return len(a.owners) > 0 }
 // been positively fetched and shows minimal recognition, and no visible owner
 // in the scope has played it extensively or recently (D30).
 func isObscure(g sqlc.Game, a *agg, now time.Time) bool {
+	return obscureIndex(&sqlc.LibGameIndexRow{IgdbID: g.IgdbID, IgdbRatingCount: g.IgdbRatingCount,
+		IgdbCriticCount: g.IgdbCriticCount, IgdbHypes: g.IgdbHypes, IgdbAgeRatingsCount: g.IgdbAgeRatingsCount}, a, now)
+}
+
+func obscureIndex(g *sqlc.LibGameIndexRow, a *agg, now time.Time) bool {
 	if !g.IgdbID.Valid || !g.IgdbRatingCount.Valid || g.IgdbRatingCount.Int64 < 0 {
 		return false
 	}
@@ -353,40 +361,21 @@ func isObscure(g sqlc.Game, a *agg, now time.Time) bool {
 	return true
 }
 
-// storeList returns the set in display order.
-func storeList(set map[string]bool) []string {
-	out := make([]string, 0, len(set))
-	for _, st := range stores.All {
-		if set[string(st)] {
-			out = append(out, string(st))
-		}
-	}
-	return out
-}
-
 func (s *Service) card(g sqlc.Game, a *agg, order map[int64]int, now time.Time) Card {
 	c := Card{
 		ID: g.ID, Title: g.Title, SortTitle: g.SortTitle,
 		CoverURL: s.img(g.CoverUrl), HeroURL: s.img(g.HeroUrl),
-		Mine: len(a.mine) > 0, MyStores: storeList(a.mine),
+		Mine: a.mine != 0, MyStores: a.mine.list(),
 		Genres: parseGenres(g.Genres), ReleaseYear: releaseYear(g.ReleaseDate),
 		Summary: optString(g.Summary), ReleaseDate: optString(g.ReleaseDate),
 		Obscure: isObscure(g, a, now),
 	}
-	uids := make([]int64, 0, len(a.owners))
-	for u := range a.owners {
-		uids = append(uids, u)
-	}
-	sort.Slice(uids, func(i, j int) bool {
-		oi, oj := order[uids[i]], order[uids[j]]
-		if oi != oj {
-			return oi < oj
-		}
-		return uids[i] < uids[j]
+	slices.SortFunc(a.owners, func(x, y owner) int {
+		return cmp.Or(cmp.Compare(order[x.user], order[y.user]), cmp.Compare(x.user, y.user))
 	})
-	c.Owners = make([]CardOwner, 0, len(uids))
-	for _, u := range uids {
-		c.Owners = append(c.Owners, CardOwner{UserID: u, Stores: storeList(a.owners[u])})
+	c.Owners = make([]CardOwner, 0, len(a.owners))
+	for _, o := range a.owners {
+		c.Owners = append(c.Owners, CardOwner{UserID: o.user, Stores: o.stores.list()})
 	}
 	if a.hasPlay {
 		p := a.playtime
@@ -444,50 +433,34 @@ func memberOrder(members []sqlc.LibGroupMembersRow) map[int64]int {
 	return m
 }
 
-// scopeEntry is one visible game of a scope before it is turned into a Card.
-type scopeEntry struct {
-	game sqlc.Game
-	agg  *agg
-}
-
-// scopeView is a scope's visible games, shared by the full snapshot and the
-// paginated listing so both apply the same visibility rules.
-type scopeView struct {
-	summary Summary
-	order   map[int64]int // member display order
-	entries []scopeEntry  // unsorted
-	now     time.Time
-}
-
-func aggregate(rows []ownRow, viewer int64) map[int64]*agg {
-	aggs := map[int64]*agg{}
+// The common case is a small group. Reserve two owners per game together
+// and let append grow individual slices for larger groups.
+func aggregate(rows []sqlc.LibGroupRowsRow, viewer int64) map[int64]*agg {
+	aggs := make(map[int64]*agg, len(rows)/2)
+	pool := make([]agg, len(rows))
+	owners := make([]owner, len(rows))
 	for _, r := range rows {
-		a := aggs[r.game]
+		id := r.GameID.Int64
+		a := aggs[id]
 		if a == nil {
-			a = newAgg()
-			aggs[r.game] = a
+			a = &pool[len(aggs)]
+			if len(owners) >= 2 {
+				a.owners = owners[:0:2]
+				owners = owners[2:]
+			}
+			aggs[id] = a
 		}
-		a.add(r, viewer)
+		a.add(ownRow{user: r.UserID, store: r.Store, playtime: r.PlaytimeMinutes, lastPlayed: r.LastPlayedAt, hidden: r.Hidden != 0}, viewer)
 	}
 	return aggs
 }
 
-func (s *Service) scopeGames(ctx context.Context, userID int64, sc Scope) (map[int64]sqlc.Game, error) {
-	var games []sqlc.Game
-	var err error
-	if sc.Group {
-		games, err = s.q.LibGroupGames(ctx, sc.GroupID)
-	} else {
-		games, err = s.q.LibPersonalGames(ctx, userID)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("library: games: %w", err)
-	}
-	byID := make(map[int64]sqlc.Game, len(games))
-	for _, g := range games {
-		byID[g.ID] = g
-	}
-	return byID, nil
+type scopeView struct {
+	summary Summary
+	order   map[int64]int
+	ids     []int64
+	games   map[int64]*agg
+	now     time.Time
 }
 
 func (s *Service) view(ctx context.Context, userID int64, sc Scope) (*scopeView, error) {
@@ -495,37 +468,25 @@ func (s *Service) view(ctx context.Context, userID int64, sc Scope) (*scopeView,
 	if err != nil {
 		return nil, err
 	}
-	byID, err := s.scopeGames(ctx, userID, sc)
-	if err != nil {
-		return nil, err
-	}
-
-	perMember := map[int64]map[int64]struct{}{}
-	for _, r := range d.rows {
-		if !r.hidden {
-			if perMember[r.user] == nil {
-				perMember[r.user] = map[int64]struct{}{}
-			}
-			perMember[r.user][r.game] = struct{}{}
-		}
-	}
 	aggs := aggregate(d.rows, userID)
-	v := &scopeView{order: memberOrder(d.members), entries: make([]scopeEntry, 0, len(aggs)), now: s.now().UTC()}
+	v := &scopeView{summary: s.summary(sc, d, userID), order: memberOrder(d.members), ids: make([]int64, 0, len(aggs)), games: aggs, now: s.now().UTC()}
 	for id, a := range aggs {
-		g, ok := byID[id]
-		if !ok || !a.visible() {
-			continue // hidden by everyone who owns it, or the game vanished between queries
+		if !a.visible() {
+			continue
 		}
-		v.entries = append(v.entries, scopeEntry{game: g, agg: a})
+		v.ids = append(v.ids, id)
+		for _, o := range a.owners {
+			if i, ok := v.order[o.user]; ok {
+				v.summary.Members[i].GameCount++
+			}
+		}
 	}
-
-	v.summary = s.summary(sc, d, userID)
-	for i := range v.summary.Members {
-		v.summary.Members[i].GameCount = int64(len(perMember[v.summary.Members[i].UserID]))
-	}
-	v.summary.GameCount = int64(len(v.entries))
+	v.summary.GameCount = int64(len(v.ids))
 	return v, nil
 }
+
+// Stay below SQLite's variable limit even for unusually large libraries.
+const gameBatchSize = 4000
 
 // Snapshot returns the whole library of a scope for the caller.
 func (s *Service) Snapshot(ctx context.Context, userID int64, sc Scope) (*Snapshot, error) {
@@ -533,10 +494,18 @@ func (s *Service) Snapshot(ctx context.Context, userID int64, sc Scope) (*Snapsh
 	if err != nil {
 		return nil, err
 	}
-	cards := make([]Card, 0, len(v.entries))
-	for _, e := range v.entries {
-		cards = append(cards, s.card(e.game, e.agg, v.order, v.now))
+	cards := make([]Card, 0, len(v.ids))
+	for ids := range slices.Chunk(v.ids, gameBatchSize) {
+		games, err := s.q.LibGamesByIDs(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
+		for i := range games {
+			g := &games[i]
+			cards = append(cards, s.card(*g, v.games[g.ID], v.order, v.now))
+		}
 	}
+	v.summary.GameCount = int64(len(cards))
 	slices.SortFunc(cards, func(x, y Card) int {
 		if c := strings.Compare(strings.ToLower(x.SortTitle), strings.ToLower(y.SortTitle)); c != 0 {
 			return c
@@ -608,8 +577,8 @@ func (s *Service) Recent(ctx context.Context, userID int64, sc Scope, hideObscur
 	// first_seen_at is its initial import. Hidden rows count here too.
 	imported := map[int64]int64{}
 	for _, r := range d.rows {
-		if at, ok := imported[r.account]; r.firstSeen > 0 && (!ok || r.firstSeen < at) {
-			imported[r.account] = r.firstSeen
+		if at, ok := imported[r.AccountID]; r.FirstSeenAt > 0 && (!ok || r.FirstSeenAt < at) {
+			imported[r.AccountID] = r.FirstSeenAt
 		}
 	}
 	rank := make(map[string]int, len(stores.All))
@@ -619,26 +588,31 @@ func (s *Service) Recent(ctx context.Context, userID int64, sc Scope, hideObscur
 	type gameUser struct{ game, user int64 }
 	perUser := map[gameUser]addition{}
 	for _, r := range d.rows {
-		if r.hidden || r.firstSeen <= 0 {
+		if r.Hidden != 0 || r.FirstSeenAt <= 0 {
 			continue
 		}
-		n := addition{game: r.game, user: r.user, at: r.firstSeen, store: r.store, postImport: r.firstSeen > imported[r.account]}
-		key := gameUser{r.game, r.user}
+		n := addition{game: r.GameID.Int64, user: r.UserID, at: r.FirstSeenAt, store: r.Store, postImport: r.FirstSeenAt > imported[r.AccountID]}
+		key := gameUser{r.GameID.Int64, r.UserID}
 		old, ok := perUser[key]
 		if !ok || cmp.Or(compareAdditions(n, old), cmp.Compare(rank[n.store], rank[old.store])) < 0 {
 			perUser[key] = n
 		}
 	}
-	var byID map[int64]sqlc.Game
 	if hideObscure && len(perUser) > 0 {
-		if byID, err = s.scopeGames(ctx, userID, sc); err != nil {
-			return nil, err
-		}
 		aggs, now := aggregate(d.rows, userID), s.now().UTC()
-		maps.DeleteFunc(perUser, func(k gameUser, _ addition) bool {
-			g, ok := byID[k.game]
-			return ok && isObscure(g, aggs[k.game], now)
-		})
+		for ids := range slices.Chunk(slices.Collect(maps.Keys(aggs)), gameBatchSize) {
+			rows, err := s.q.LibGameIndex(ctx, sqlc.LibGameIndexParams{Ids: ids})
+			if err != nil {
+				return nil, err
+			}
+			for i := range rows {
+				g := &rows[i]
+				if obscureIndex(g, aggs[g.ID], now) {
+					delete(aggs, g.ID)
+				}
+			}
+		}
+		maps.DeleteFunc(perUser, func(k gameUser, _ addition) bool { return aggs[k.game] == nil })
 	}
 	best := map[int64]addition{}
 	for _, n := range perUser {
@@ -679,19 +653,17 @@ func (s *Service) Recent(ctx context.Context, userID int64, sc Scope, hideObscur
 			return cmp.Compare(b.at, a.at)
 		})
 	}
-	if byID == nil {
-		ids := make([]int64, len(adds))
-		for i, a := range adds {
-			ids[i] = a.game
-		}
-		games, err := s.q.LibGamesByIDs(ctx, ids)
-		if err != nil {
-			return nil, fmt.Errorf("library: recent games: %w", err)
-		}
-		byID = make(map[int64]sqlc.Game, len(games))
-		for _, g := range games {
-			byID[g.ID] = g
-		}
+	ids := make([]int64, len(adds))
+	for i, a := range adds {
+		ids[i] = a.game
+	}
+	games, err := s.q.LibGamesByIDs(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("library: recent games: %w", err)
+	}
+	byID := make(map[int64]sqlc.Game, len(games))
+	for _, g := range games {
+		byID[g.ID] = g
 	}
 	for _, a := range adds {
 		g, ok := byID[a.game]
@@ -764,22 +736,19 @@ func (s *Service) List(ctx context.Context, userID int64) ([]Summary, error) {
 	if err != nil {
 		return nil, fmt.Errorf("library: members: %w", err)
 	}
-	memberCounts, err := s.q.LibMemberGameCounts(ctx, userID)
+	counts, err := s.q.LibGameCounts(ctx, userID)
 	if err != nil {
-		return nil, fmt.Errorf("library: member counts: %w", err)
-	}
-	groupCounts, err := s.q.LibGroupGameCounts(ctx, userID)
-	if err != nil {
-		return nil, fmt.Errorf("library: group counts: %w", err)
+		return nil, fmt.Errorf("library: counts: %w", err)
 	}
 	type key struct{ group, user int64 }
-	mc := make(map[key]int64, len(memberCounts))
-	for _, c := range memberCounts {
-		mc[key{c.GroupID, c.UserID}] = c.Games
-	}
-	gc := make(map[int64]int64, len(groupCounts))
-	for _, c := range groupCounts {
-		gc[c.GroupID] = c.Games
+	mc := make(map[key]int64, len(counts))
+	gc := make(map[int64]int64, len(groups))
+	for _, c := range counts {
+		if c.IsGroup != 0 {
+			gc[c.GroupID] = c.Games
+		} else {
+			mc[key{c.GroupID, c.UserID}] = c.Games
+		}
 	}
 	byGroup := map[int64][]Member{}
 	for _, m := range members {
@@ -853,7 +822,7 @@ func (s *Service) Game(ctx context.Context, userID int64, sc Scope, gameID int64
 		}
 	}
 
-	a := newAgg()
+	a := &agg{}
 	var myPlaytime int64
 	var hasMyPlay bool
 	for _, r := range rows {

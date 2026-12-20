@@ -5,11 +5,13 @@ package steam
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/url"
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 const artworkBatchSize = 100
@@ -49,12 +51,23 @@ type browseItemsResponse struct {
 // cancellation is returned.
 func (c *Connector) lookupArtwork(ctx context.Context, appIDs []int64) (map[int64]artwork, error) {
 	out := make(map[int64]artwork, len(appIDs))
-	for start := 0; start < len(appIDs); start += artworkBatchSize {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		end := min(start+artworkBatchSize, len(appIDs))
-		c.lookupBatch(ctx, appIDs[start:end], out)
+	var wg sync.WaitGroup
+	batches := (len(appIDs) + artworkBatchSize - 1) / artworkBatchSize
+	results := make([]map[int64]artwork, batches)
+	workers := min(4, batches)
+	for worker := range workers {
+		wg.Go(func() {
+			for i := worker; i < batches && ctx.Err() == nil; i += workers {
+				start := i * artworkBatchSize
+				batch := appIDs[start:min(start+artworkBatchSize, len(appIDs))]
+				results[i] = make(map[int64]artwork, len(batch))
+				c.lookupBatch(ctx, batch, results[i])
+			}
+		})
+	}
+	wg.Wait()
+	for _, batch := range results {
+		maps.Copy(out, batch)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

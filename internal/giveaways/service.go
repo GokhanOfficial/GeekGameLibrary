@@ -183,8 +183,19 @@ func (s *Service) apply(ctx context.Context, name string, items []Item, now time
 	if err := q.GiveawayMarkMissing(ctx, sqlc.GiveawayMarkMissingParams{Now: at, Source: name}); err != nil {
 		return err
 	}
-	for _, item := range items {
-		if err := saveGiveaway(ctx, q, name, item, at.Int64); err != nil {
+	matches := make([][]sql.NullInt64, len(items))
+	var lookups []lookup
+	for i, item := range items {
+		matches[i] = make([]sql.NullInt64, len(item.Games))
+		for j, game := range item.Games {
+			lookups = append(lookups, newLookup(name, item.RedeemStore, game.Title, game.IDs, &matches[i][j]))
+		}
+	}
+	if err := resolveBatch(ctx, q, lookups); err != nil {
+		return err
+	}
+	for i, item := range items {
+		if err := saveGiveaway(ctx, q, name, item, at.Int64, matches[i]); err != nil {
 			return err
 		}
 	}
@@ -198,7 +209,7 @@ func (s *Service) apply(ctx context.Context, name string, items []Item, now time
 	return tx.Commit()
 }
 
-func saveGiveaway(ctx context.Context, q *sqlc.Queries, source string, item Item, now int64) error {
+func saveGiveaway(ctx context.Context, q *sqlc.Queries, source string, item Item, now int64, matches []sql.NullInt64) error {
 	entry := sqlc.GiveawayUpsertParams{Source: source, ExternalID: item.ExternalID, Title: item.Title,
 		Url: item.URL, DetailsUrl: item.DetailsURL, IsMature: flag(item.Mature), PublishedAt: item.Published.Unix(),
 		LastSeenAt: now, ShopName: item.ShopName, ShopStore: nonempty(item.ShopStore), RedeemStore: nonempty(item.RedeemStore),
@@ -217,17 +228,13 @@ func saveGiveaway(ctx context.Context, q *sqlc.Queries, source string, item Item
 		return err
 	}
 	for pos, game := range item.Games {
-		gameID, err := resolveItemGame(ctx, q, source, item.RedeemStore, game)
-		if err != nil {
-			return err
-		}
 		raw, err := json.Marshal(game.IDs)
 		if err != nil {
 			return err
 		}
 		if err := q.GiveawayInsertGame(ctx, sqlc.GiveawayInsertGameParams{
 			GiveawayID: id, Position: int64(pos), ItadGameID: nonempty(game.ITADID), StoreIds: string(raw), Title: game.Title,
-			GameType: nullString(game.Type), DrmFree: flag(game.DRMFree), BoxartUrl: game.Boxart, BannerUrl: game.Banner, GameID: gameID,
+			GameType: nullString(game.Type), DrmFree: flag(game.DRMFree), BoxartUrl: game.Boxart, BannerUrl: game.Banner, GameID: matches[pos],
 		}); err != nil {
 			return err
 		}

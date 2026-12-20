@@ -1,21 +1,31 @@
 import i18n from 'i18next'
 import LanguageDetector from 'i18next-browser-languagedetector'
 import { initReactI18next } from 'react-i18next'
-import en from './locales/en.json'
-import tr from './locales/tr.json'
+import type { BackendModule } from 'i18next'
 
 export const supportedLanguages = ['en', 'tr'] as const
 export type Language = (typeof supportedLanguages)[number]
 
-void i18n
+const backend: BackendModule = {
+  type: 'backend',
+  init() {},
+  read(language, _namespace, done) {
+    const resource = language === 'tr'
+      ? import('./locales/tr.json').catch(() => import('./locales/en.json'))
+      : import('./locales/en.json')
+    void resource.then(({ default: messages }) => done(null, messages), (error) => done(error, false))
+  },
+}
+
+export const translationsReady = i18n
+  .use(backend)
   .use(LanguageDetector)
   .use(initReactI18next)
   .init({
-    resources: { en: { translation: en }, tr: { translation: tr } },
     supportedLngs: supportedLanguages,
     nonExplicitSupportedLngs: true, // en-US -> en, tr-TR -> tr
     load: 'languageOnly',
-    fallbackLng: 'en',
+    fallbackLng: (code) => (code?.toLowerCase().split('-')[0] === 'tr' ? [] : ['en']),
     interpolation: { escapeValue: false }, // React already escapes
     detection: {
       order: ['localStorage', 'navigator'],
@@ -28,7 +38,7 @@ void i18n
 function syncHtmlLang(lng: string) {
   document.documentElement.lang = lng
 }
-syncHtmlLang(i18n.resolvedLanguage ?? 'en')
+
 i18n.on('languageChanged', syncHtmlLang)
 
 export default i18n

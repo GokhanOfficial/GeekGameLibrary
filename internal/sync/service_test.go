@@ -80,7 +80,7 @@ type env struct {
 	user     int64
 }
 
-func newEnv(t *testing.T) *env {
+func newEnv(t testing.TB) *env {
 	t.Helper()
 	ctx := context.Background()
 	conn, err := db.Open(ctx, t.TempDir())
@@ -115,7 +115,7 @@ func newEnv(t *testing.T) *env {
 	return e
 }
 
-func (e *env) addAccount(t *testing.T, user int64, ext string, creds []byte) int64 {
+func (e *env) addAccount(t testing.TB, user int64, ext string, creds []byte) int64 {
 	t.Helper()
 	ctx := context.Background()
 	id, err := e.q.AcctInsert(ctx, sqlc.AcctInsertParams{UserID: user, Store: "gog", ExternalID: ext, DisplayName: ext, NextSyncAt: e.clock.Now().Unix(), CreatedAt: 1})
@@ -156,7 +156,7 @@ func (e *env) sync(t *testing.T) {
 	}
 }
 
-func (e *env) account(t *testing.T) sqlc.StoreAccount {
+func (e *env) account(t testing.TB) sqlc.StoreAccount {
 	t.Helper()
 	a, err := e.q.AcctGet(context.Background(), e.acct)
 	if err != nil {
@@ -766,5 +766,42 @@ func TestChangedExternalIDsRequeueIGDBLookup(t *testing.T) {
 	resync(map[string]string{"gog": "2000"}) // ids change
 	if v := checked(); v.Valid {
 		t.Fatalf("igdb_checked_at = %v after ids changed, want NULL", v)
+	}
+}
+
+func BenchmarkSyncApply(b *testing.B) {
+	e := newEnv(b)
+	acct := e.account(b)
+	fetched := items(2000)
+	if err := e.svc.apply(b.Context(), acct, fetched); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := e.svc.apply(b.Context(), acct, fetched); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func TestIdleRunDueDoesNotWaitForWriter(t *testing.T) {
+	e := newEnv(t)
+	if _, err := e.db.Exec("UPDATE store_accounts SET next_sync_at=?", e.clock.Now().Add(time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := e.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	done := make(chan error, 1)
+	go func() { _, err := e.svc.RunDue(t.Context()); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("idle tick waited for SQLite writer")
 	}
 }

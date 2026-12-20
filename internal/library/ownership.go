@@ -2,7 +2,13 @@
 
 package library
 
-import "context"
+import (
+	"context"
+	"database/sql"
+	"slices"
+
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
+)
 
 // VisibleOwner is the public identity of a visible owner in a library scope.
 type VisibleOwner struct {
@@ -22,28 +28,52 @@ type Ownership struct {
 // games using the same rows and aggregation as the library.
 func (s *Service) OwnershipByGame(ctx context.Context, userID int64, sc Scope, gameIDs map[int64]struct{}) (map[int64]Ownership, error) {
 	out := make(map[int64]Ownership, len(gameIDs))
-	if len(gameIDs) == 0 {
-		_, err := s.loadScopeMeta(ctx, userID, sc)
-		return out, err
-	}
-	d, err := s.loadRows(ctx, userID, sc)
+	d, err := s.loadScopeMeta(ctx, userID, sc)
 	if err != nil {
 		return nil, err
 	}
-	requested := d.rows[:0]
-	for _, row := range d.rows {
-		if _, ok := gameIDs[row.game]; ok {
-			requested = append(requested, row)
+	ids := make([]sql.NullInt64, 0, len(gameIDs))
+	for id := range gameIDs {
+		ids = append(ids, sql.NullInt64{Int64: id, Valid: true})
+	}
+	visible := map[[2]int64]bool{}
+	add := func(id, user int64, hidden bool) {
+		if user == userID {
+			out[id] = Ownership{OwnedByMe: true}
+		}
+		if !hidden {
+			visible[[2]int64{id, user}] = true
 		}
 	}
-	for id, a := range aggregate(requested, userID) {
-		own := Ownership{OwnedByMe: len(a.mine) > 0}
+	for batch := range slices.Chunk(ids, gameBatchSize) {
+		if sc.Group {
+			rows, err := s.q.LibGroupOwnershipByGames(ctx, sqlc.LibGroupOwnershipByGamesParams{GroupID: sc.GroupID, GameIds: batch})
+			if err != nil {
+				return nil, err
+			}
+			for _, r := range rows {
+				add(r.GameID.Int64, r.UserID, r.Hidden != 0)
+			}
+		} else {
+			rows, err := s.q.LibPersonalOwnershipByGames(ctx, sqlc.LibPersonalOwnershipByGamesParams{UserID: userID, GameIds: batch})
+			if err != nil {
+				return nil, err
+			}
+			for _, r := range rows {
+				add(r.GameID.Int64, r.UserID, false)
+			}
+		}
+	}
+	for id := range gameIDs {
+		own := out[id]
 		for _, m := range d.members {
-			if _, visible := a.owners[m.ID]; visible {
+			if visible[[2]int64{id, m.ID}] {
 				own.Owners = append(own.Owners, VisibleOwner{UserID: m.ID, DisplayName: m.DisplayName, AvatarHue: m.AvatarHue})
 			}
 		}
-		out[id] = own
+		if own.OwnedByMe || len(own.Owners) > 0 {
+			out[id] = own
+		}
 	}
 	return out, nil
 }

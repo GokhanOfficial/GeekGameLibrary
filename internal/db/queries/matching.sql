@@ -91,6 +91,18 @@ ORDER BY g.id;
 
 -- Games without an IGDB id, locked product or IGDB-resolved product: the
 -- candidates of duplicate reconciliation.
+-- name: MatchHasDuplicateCandidates :one
+SELECT CAST(EXISTS (
+    SELECT 1 FROM games g
+    WHERE g.igdb_id IS NULL AND g.normalized_title NOT LIKE '~%'
+      AND NOT EXISTS (SELECT 1 FROM store_products p
+                      WHERE p.game_id = g.id AND (p.match_locked = 1 OR p.igdb_id IS NOT NULL))
+      AND (EXISTS (SELECT 1 FROM games other
+                   WHERE other.normalized_title = g.normalized_title AND other.id != g.id)
+        OR EXISTS (SELECT 1 FROM games other
+                   WHERE other.igdb_normalized_title = g.normalized_title AND other.igdb_id IS NOT NULL))
+) AS INTEGER);
+
 -- name: MatchListUnclaimedGames :many
 SELECT g.id, g.normalized_title, g.cover_url, g.hero_url FROM games g
 WHERE g.igdb_id IS NULL

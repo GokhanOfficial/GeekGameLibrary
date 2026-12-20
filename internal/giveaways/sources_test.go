@@ -377,3 +377,32 @@ func TestLunaRejectsForeignBootstrapRedirect(t *testing.T) {
 		t.Fatalf("fetch = %v, redirected %d times", err, hits.Load())
 	}
 }
+
+func TestConcurrentLunaSessions(t *testing.T) {
+	var n atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/graphql" {
+			id := fmt.Sprint(n.Add(1))
+			http.SetCookie(w, &http.Cookie{Name: "session-id", Value: id, Path: "/", Secure: true})
+			_, _ = fmt.Fprintf(w, "<input value='%s' type='hidden' name='csrf-key'>", id)
+			return
+		}
+		cookie, err := r.Cookie("session-id")
+		if err != nil || cookie.Value != r.Header.Get("csrf-token") {
+			t.Error("session mismatch")
+		}
+		_, _ = fmt.Fprint(w, `{"data":{"games":{"items":[]}}}`)
+	}))
+	defer server.Close()
+	src := AmazonLuna(true)
+	src.endpoint, src.http.client.Transport = server.URL+"/claims/home", server.Client().Transport
+	done := make(chan error, 4)
+	for range 4 {
+		go func() { _, err := src.catalog(t.Context()); done <- err }()
+	}
+	for range 4 {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+}

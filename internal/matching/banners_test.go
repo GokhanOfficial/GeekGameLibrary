@@ -157,3 +157,69 @@ func addProductWithArtwork(t *testing.T, conn *sql.DB, store, productID, title, 
 	_ = sqlc.StoreProduct{}
 	return id
 }
+
+type blockedSGDB struct {
+	fakeSGDB
+	entered, release chan struct{}
+}
+
+func (f *blockedSGDB) BannersBySteamIDs(ctx context.Context, ids []string) (map[string]string, error) {
+	close(f.entered)
+	select {
+	case <-f.release:
+		return map[string]string{"1": "https://example.com/stale.jpg"}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestBannerBatchAllowsAdminChanges(t *testing.T) {
+	for _, op := range []string{"merge", "split", "reset"} {
+		t.Run(op, func(t *testing.T) {
+			h := newHarness(t)
+			target, other := h.newGame("Alpha", 0, ""), h.newGame("Beta", 0, "")
+			p := h.steam("1", "Alpha")
+			h.place(p, target, "title")
+			h.place(h.gog("2", "Beta"), other, "title")
+			f := &blockedSGDB{fakeSGDB: fakeSGDB{configured: true}, entered: make(chan struct{}), release: make(chan struct{})}
+			h.svc.sgdb = f
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { _, err := h.svc.RefreshBanners(ctx); done <- err }()
+			select {
+			case <-f.entered:
+			case <-ctx.Done():
+				t.Fatal("lookup did not start")
+			}
+			admin := make(chan error, 1)
+			go func() {
+				var err error
+				switch op {
+				case "merge":
+					_, err = h.svc.Merge(ctx, target, []int64{other})
+				case "split":
+					_, err = h.svc.Split(ctx, p)
+				case "reset":
+					_, err = h.svc.ResetBanners(ctx)
+				}
+				admin <- err
+			}()
+			select {
+			case err := <-admin:
+				if err != nil {
+					t.Error(err)
+				}
+			case <-time.After(100 * time.Millisecond):
+				t.Error("admin change blocked by lookup")
+			}
+			close(f.release)
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if n := h.count("SELECT count(*) FROM games WHERE sgdb_checked_at IS NOT NULL OR hero_source='sgdb'"); n != 0 {
+				t.Fatal("stale banner batch applied")
+			}
+		})
+	}
+}

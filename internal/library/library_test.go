@@ -19,14 +19,14 @@ import (
 )
 
 type fx struct {
-	t   *testing.T
+	t   testing.TB
 	db  *sql.DB
 	svc *Service
 	ctx context.Context
 	now time.Time
 }
 
-func newFx(t *testing.T) *fx {
+func newFx(t testing.TB) *fx {
 	t.Helper()
 	ctx := context.Background()
 	conn, err := db.Open(ctx, t.TempDir())

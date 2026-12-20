@@ -732,7 +732,7 @@ func TestRunProcessesBackfillInBackground(t *testing.T) {
 
 // A sync that only changes external ids of already-matched products creates
 // no unmatched product, but must still wake the background job.
-func TestMatchUnmatchedNudgesForPendingLookups(t *testing.T) {
+func TestMatchAfterSyncNudgesForPendingLookups(t *testing.T) {
 	h := newHarness(t)
 	id := h.steam("620", "Portal 2")
 	h.backfill() // matched and checked
@@ -753,7 +753,7 @@ func TestMatchUnmatchedNudgesForPendingLookups(t *testing.T) {
 	if _, err := h.db.Exec(`UPDATE store_products SET igdb_checked_at = NULL WHERE id = ?`, id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.svc.MatchUnmatched(context.Background()); err != nil {
+	if _, err := h.svc.MatchAfterSync(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -823,4 +823,30 @@ func (h *harness) insertGame(title string, igdbID, metaAt int64, igdbNorm string
 	}
 	id, _ := res.LastInsertId()
 	return id
+}
+
+func TestIdleMatchingDoesNotWaitForWriter(t *testing.T) {
+	h := newHarness(t)
+	h.newGame("Unique", 0, "")
+	tx, err := h.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.svc.MatchUnmatched(t.Context())
+		if err == nil {
+			_, err = h.svc.ReconcileDuplicates(t.Context())
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("idle matching waited for SQLite writer")
+	}
 }

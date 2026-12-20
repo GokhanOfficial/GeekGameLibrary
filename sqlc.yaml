@@ -7,3 +7,13 @@ sql:
       go:
         package: "sqlc"
         out: "internal/db/sqlc"
+  # Only the two hot sync statements need transaction-scoped preparation.
+  - engine: "sqlite"
+    schema: "internal/db/migrations"
+    queries: "internal/db/queries/bulk"
+    gen:
+      go:
+        package: "bulk"
+        out: "internal/db/sqlc/bulk"
+        emit_prepared_queries: true
+        omit_unused_structs: true

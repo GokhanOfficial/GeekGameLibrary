@@ -148,7 +148,7 @@ function Actions({
     return (
       <div className="p-acts">
         {entries.map((e, i) => (
-          <Button key={e.store} asChild variant={i === 0 ? 'default' : 'outline'} size={i === 0 ? 'lg' : 'default'}>
+          <Button key={`${e.store}-${i}`} asChild variant={i === 0 ? 'default' : 'outline'} size={i === 0 ? 'lg' : 'default'}>
             <a href={e.launchUrl}>
               {i === 0 ? <Play size={16} fill="currentColor" aria-hidden="true" /> : <StoreGlyph store={e.store} size={15} decorative />}
               {i === 0 ? t('detail.play') : t('detail.openWith', { store: t(`store.${e.store}.short`) })}
@@ -186,8 +186,8 @@ function Owners({
   let lines: Line[] = []
   if (detail) {
     lines = detail.owners.flatMap((o) =>
-      o.entries.map((e) => ({
-        key: `${o.userId}-${e.store}`,
+      o.entries.map((e, i) => ({
+        key: `${o.userId}-${e.store}-${i}`,
         userId: o.userId,
         name: o.displayName,
         hue: o.avatarHue,

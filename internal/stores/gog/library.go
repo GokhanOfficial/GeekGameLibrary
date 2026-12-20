@@ -17,6 +17,8 @@ import (
 	"net/url"
 	"strings"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/stores"
 )
 
@@ -130,7 +132,11 @@ func (c *Connector) FetchLibrary(ctx context.Context, acct stores.AccountRef, bl
 		if !ok || p.GameType != gameType {
 			continue
 		}
-		items = append(items, buildItem(id, p))
+		item := buildItem(id, p)
+		if art := acct.KnownArtwork[id]; art.CoverURL != "" && art.HeroURL != "" {
+			item.CoverURL, item.HeroURL = art.CoverURL, art.HeroURL
+		}
+		items = append(items, item)
 	}
 	c.enrichArtwork(ctx, items)
 	if err := ctx.Err(); err != nil {
@@ -184,19 +190,37 @@ func (c *Connector) listOwnedIDs(ctx context.Context, userID, accessToken string
 func (c *Connector) fetchProducts(ctx context.Context, ids []string) (map[string]product, error) {
 	const op = "fetch GOG products"
 	out := make(map[string]product, len(ids))
-	for start := 0; start < len(ids); start += productsBatch {
-		end := min(start+productsBatch, len(ids))
-		q := url.Values{
-			"ids":    {strings.Join(ids[start:end], ",")},
-			"locale": {productLocale},
-		}
-		var batch []product
-		if err := c.getJSON(ctx, op, c.apiBase+"/products?"+q.Encode(), "", maxLargeBody, &batch); err != nil {
-			if errors.Is(err, errUnauthorized) || errors.Is(err, errNotFound) {
-				return nil, upstreamf(op, "unexpected status")
+	group, fetchCtx := errgroup.WithContext(ctx)
+	batches := make([][]product, (len(ids)+productsBatch-1)/productsBatch)
+	workers := min(4, len(batches))
+	for worker := range workers {
+		group.Go(func() error {
+			for i := worker; i < len(batches); i += workers {
+				if err := fetchCtx.Err(); err != nil {
+					return err
+				}
+				start := i * productsBatch
+				end := min(start+productsBatch, len(ids))
+				q := url.Values{
+					"ids":    {strings.Join(ids[start:end], ",")},
+					"locale": {productLocale},
+				}
+				var batch []product
+				if err := c.getJSON(fetchCtx, op, c.apiBase+"/products?"+q.Encode(), "", maxLargeBody, &batch); err != nil {
+					if errors.Is(err, errUnauthorized) || errors.Is(err, errNotFound) {
+						return upstreamf(op, "unexpected status")
+					}
+					return err
+				}
+				batches[i] = batch
 			}
-			return nil, err
-		}
+			return nil
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return nil, err
+	}
+	for _, batch := range batches {
 		for _, p := range batch {
 			out[p.ID.String()] = p
 		}

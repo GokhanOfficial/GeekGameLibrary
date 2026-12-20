@@ -7,12 +7,14 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/auth"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/library"
@@ -73,7 +75,7 @@ func (a *libraryAPI) snapshot(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, err)
 		return
 	}
-	a.writeRevalidated(w, r, snap.ETag, snap)
+	a.writeRevalidated(w, r, snap.ETag, func() ([]byte, error) { b, err := json.Marshal(snap); return append(b, '\n'), err })
 }
 
 // games serves one filtered and sorted page of a library.
@@ -93,7 +95,7 @@ func (a *libraryAPI) games(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, err)
 		return
 	}
-	a.writeRevalidated(w, r, page.ETag, page)
+	a.writeRevalidated(w, r, page.ETag, func() ([]byte, error) { return page.Body, nil })
 }
 
 // parsePageQuery reads the listing parameters; bad names the first invalid one.
@@ -186,7 +188,7 @@ func parseFlag(s string) (value, ok bool) {
 // writeRevalidated sends a caller-dependent library response. It is private and
 // must be revalidated, so Cache-Control is "private, no-cache" instead of the
 // API default "no-store"; large bodies are gzipped when the client accepts it.
-func (a *libraryAPI) writeRevalidated(w http.ResponseWriter, r *http.Request, etag string, v any) {
+func (a *libraryAPI) writeRevalidated(w http.ResponseWriter, r *http.Request, etag string, encode func() ([]byte, error)) {
 	h := w.Header()
 	h.Set("Cache-Control", "private, no-cache")
 	h.Add("Vary", "Cookie")
@@ -198,24 +200,37 @@ func (a *libraryAPI) writeRevalidated(w http.ResponseWriter, r *http.Request, et
 		return
 	}
 
-	body, err := json.Marshal(v)
+	body, err := encode()
 	if err != nil {
 		internalError(w, r, a.log, err)
 		return
 	}
-	body = append(body, '\n')
+
 	h.Set("Content-Type", "application/json; charset=utf-8")
 	if len(body) > 1024 && acceptsGzip(r) {
-		var buf bytes.Buffer
-		zw, _ := gzip.NewWriterLevel(&buf, gzip.DefaultCompression)
-		_, _ = zw.Write(body)
-		if err := zw.Close(); err == nil {
-			body = buf.Bytes()
+		if compressed := gzipBytes(body); compressed != nil {
+			body = compressed
 			h.Set("Content-Encoding", "gzip")
 		}
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(body)
+}
+
+var gzipWriters = sync.Pool{New: func() any { return gzip.NewWriter(io.Discard) }}
+
+func gzipBytes(body []byte) []byte {
+	var buf bytes.Buffer
+	zw := gzipWriters.Get().(*gzip.Writer)
+	zw.Reset(&buf)
+	_, writeErr := zw.Write(body)
+	closeErr := zw.Close()
+	zw.Reset(io.Discard)
+	gzipWriters.Put(zw)
+	if writeErr != nil || closeErr != nil {
+		return nil
+	}
+	return buf.Bytes()
 }
 
 // etagMatches implements If-None-Match weak comparison for one validator.
@@ -236,8 +251,13 @@ func etagMatches(header, tag string) bool {
 func acceptsGzip(r *http.Request) bool {
 	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
 		name, params, _ := strings.Cut(strings.TrimSpace(part), ";")
-		if strings.EqualFold(name, "gzip") && !strings.Contains(strings.ReplaceAll(params, " ", ""), "q=0") {
-			return true
+		if strings.EqualFold(strings.TrimSpace(name), "gzip") {
+			if params == "" {
+				return true
+			}
+			k, v, _ := strings.Cut(params, "=")
+			quality, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+			return strings.EqualFold(strings.TrimSpace(k), "q") && err == nil && quality > 0 && quality <= 1
 		}
 	}
 	return false

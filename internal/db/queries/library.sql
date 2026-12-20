@@ -24,27 +24,30 @@ JOIN store_products p ON p.id = o.product_id AND p.game_id IS NOT NULL
 LEFT JOIN hidden_games h ON h.user_id = gm.user_id AND h.game_id = p.game_id
 WHERE gm.group_id = ?;
 
--- name: LibPersonalGames :many
-SELECT g.* FROM games g
-WHERE g.id IN (
-    SELECT p.game_id
-    FROM store_accounts a
-    JOIN ownerships o ON o.account_id = a.id AND o.missing_since IS NULL
-    JOIN store_products p ON p.id = o.product_id AND p.game_id IS NOT NULL
-    WHERE a.user_id = ?
-);
+-- name: LibPersonalOwnershipByGames :many
+SELECT p.game_id, a.user_id, CAST(0 AS INTEGER) AS hidden
+FROM store_products p
+JOIN ownerships o ON o.product_id = p.id AND o.missing_since IS NULL
+JOIN store_accounts a ON a.id = o.account_id
+WHERE a.user_id = ? AND p.game_id IN (sqlc.slice('game_ids'));
 
--- name: LibGroupGames :many
-SELECT g.* FROM games g
-WHERE g.id IN (
-    SELECT p.game_id
-    FROM group_members gm
-    JOIN users u ON u.id = gm.user_id AND u.disabled_at IS NULL
-    JOIN store_accounts a ON a.user_id = gm.user_id
-    JOIN ownerships o ON o.account_id = a.id AND o.missing_since IS NULL
-    JOIN store_products p ON p.id = o.product_id AND p.game_id IS NOT NULL
-    WHERE gm.group_id = ?
-);
+-- name: LibGroupOwnershipByGames :many
+SELECT p.game_id, a.user_id, CAST(h.user_id IS NOT NULL AS INTEGER) AS hidden
+FROM store_products p
+JOIN ownerships o ON o.product_id = p.id AND o.missing_since IS NULL
+JOIN store_accounts a ON a.id = o.account_id
+JOIN group_members gm ON gm.user_id = a.user_id
+JOIN users u ON u.id = gm.user_id AND u.disabled_at IS NULL
+LEFT JOIN hidden_games h ON h.user_id = a.user_id AND h.game_id = p.game_id
+WHERE gm.group_id = ? AND p.game_id IN (sqlc.slice('game_ids'));
+
+-- The visible IDs already came from the scope's ownership rows.
+-- name: LibGameIndex :many
+SELECT id, sort_title,
+       CAST(CASE WHEN sqlc.arg(needle) != '' THEN title ELSE '' END AS TEXT) AS title,
+       CAST(CASE WHEN sqlc.arg(needle) != '' THEN genres ELSE '' END AS TEXT) AS genres,
+       igdb_id, igdb_rating_count, igdb_critic_count, igdb_hypes, igdb_age_ratings_count
+FROM games WHERE id IN (sqlc.slice('ids'));
 
 -- name: LibGamesByIDs :many
 SELECT * FROM games WHERE id IN (sqlc.slice('ids'));
@@ -80,9 +83,10 @@ JOIN users u ON u.id = gm.user_id AND u.disabled_at IS NULL
 WHERE me.user_id = ?
 ORDER BY gm.group_id, gm.joined_at, u.id;
 
--- Distinct visible games per group member, for the library switcher.
--- name: LibMemberGameCounts :many
-SELECT gm.group_id, a.user_id, COUNT(DISTINCT p.game_id) AS games
+-- Share the visible rows across member and group counts.
+-- name: LibGameCounts :many
+WITH visible AS (
+SELECT DISTINCT gm.group_id, a.user_id, p.game_id
 FROM group_members me
 JOIN group_members gm ON gm.group_id = me.group_id
 JOIN users u ON u.id = gm.user_id AND u.disabled_at IS NULL
@@ -91,20 +95,11 @@ JOIN ownerships o ON o.account_id = a.id AND o.missing_since IS NULL
 JOIN store_products p ON p.id = o.product_id AND p.game_id IS NOT NULL
 LEFT JOIN hidden_games h ON h.user_id = gm.user_id AND h.game_id = p.game_id
 WHERE me.user_id = ? AND h.user_id IS NULL
-GROUP BY gm.group_id, a.user_id;
-
--- Distinct visible games in each of the caller's groups.
--- name: LibGroupGameCounts :many
-SELECT gm.group_id, COUNT(DISTINCT p.game_id) AS games
-FROM group_members me
-JOIN group_members gm ON gm.group_id = me.group_id
-JOIN users u ON u.id = gm.user_id AND u.disabled_at IS NULL
-JOIN store_accounts a ON a.user_id = gm.user_id
-JOIN ownerships o ON o.account_id = a.id AND o.missing_since IS NULL
-JOIN store_products p ON p.id = o.product_id AND p.game_id IS NOT NULL
-LEFT JOIN hidden_games h ON h.user_id = gm.user_id AND h.game_id = p.game_id
-WHERE me.user_id = ? AND h.user_id IS NULL
-GROUP BY gm.group_id;
+)
+SELECT group_id, user_id, COUNT(*) AS games, CAST(0 AS INTEGER) AS is_group
+FROM visible GROUP BY group_id, user_id
+UNION ALL
+SELECT group_id, 0, COUNT(DISTINCT game_id), 1 FROM visible GROUP BY group_id;
 
 -- name: LibPersonalGameCount :one
 SELECT COUNT(DISTINCT p.game_id)

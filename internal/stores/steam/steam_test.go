@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -496,7 +497,14 @@ func TestFetchLibraryBatchesArtwork(t *testing.T) {
 	if err != nil || len(res.Items) != 250 {
 		t.Fatalf("items=%d err=%v", len(res.Items), err)
 	}
-	if len(f.itemsCalls) != 3 || len(f.itemsCalls[0]) != 100 || len(f.itemsCalls[1]) != 100 || len(f.itemsCalls[2]) != 50 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var sizes []int
+	for _, ids := range f.itemsCalls {
+		sizes = append(sizes, len(ids))
+	}
+	slices.Sort(sizes)
+	if !slices.Equal(sizes, []int{50, 100, 100}) {
 		t.Errorf("batches = %d", len(f.itemsCalls))
 	}
 }

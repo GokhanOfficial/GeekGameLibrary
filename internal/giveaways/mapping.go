@@ -106,99 +106,126 @@ func (s *itadSource) lookupProducts(ctx context.Context, rows []itad.Giveaway, n
 	return out, newLookups, nil
 }
 
-func resolveItemGame(ctx context.Context, q *sqlc.Queries, source, store string, game ItemGame) (sql.NullInt64, error) {
+// A lookup has the same precedence at refresh time and when a newly
+// synced game first becomes available between refreshes.
+type lookup struct {
+	source, store, title string
+	products             [][2]string
+	result               *sql.NullInt64
+}
+
+func newLookup(source, store, title string, ids productIDs, result *sql.NullInt64) lookup {
+	l := lookup{source: source, store: store, title: matching.Normalize(title), result: result}
 	switch source {
-	case sourceITAD:
-		return resolveGame(ctx, q, game.IDs, game.Title)
 	case sourceEpic:
-		matched, err := resolveProducts(ctx, q, productIDs{sourceEpic: game.IDs[sourceEpic]})
-		if errors.Is(err, errAmbiguousProduct) {
-			return sql.NullInt64{}, nil
-		}
-		if err != nil || matched.Valid {
-			return matched, err
-		}
-		// Edition promos and vaulted holiday mystery offers often carry an offer
-		// or placeholder catalog item that differs from the owned library item.
-		return resolveTitle(ctx, q, sourceEpic, game.Title)
+		l.store = sourceEpic
+	case sourceITAD:
+		l.store = ""
 	case sourceLuna:
-		title := matching.Normalize(game.Title)
-		if store == "" || title == "" {
-			return sql.NullInt64{}, nil
-		}
-		games, err := q.GiveawayGamesByStoreTitle(ctx, sqlc.GiveawayGamesByStoreTitleParams{Store: store, NormalizedTitle: title})
-		return uniqueGame(games, err)
+		return l
 	default:
-		return sql.NullInt64{}, nil
+		return lookup{result: result}
 	}
-}
-
-func resolveTitle(ctx context.Context, q *sqlc.Queries, store, rawTitle string) (sql.NullInt64, error) {
-	title := matching.Normalize(rawTitle)
-	if title == "" {
-		return sql.NullInt64{}, nil
-	}
-	if store != "" {
-		games, err := q.GiveawayGamesByStoreTitle(ctx, sqlc.GiveawayGamesByStoreTitleParams{Store: store, NormalizedTitle: title})
-		if err != nil || len(games) > 0 {
-			return uniqueGame(games, err)
-		}
-	}
-	games, err := q.GiveawayGamesByTitle(ctx, title)
-	return uniqueGame(games, err)
-}
-
-func resolveStoredGame(ctx context.Context, q *sqlc.Queries, source, store string, game sqlc.GiveawayGame) (sql.NullInt64, error) {
-	if game.GameID.Valid {
-		return game.GameID, nil
-	}
-	var ids productIDs
-	if game.StoreIds != "" {
-		if err := json.Unmarshal([]byte(game.StoreIds), &ids); err != nil {
-			return sql.NullInt64{}, err
-		}
-	}
-	return resolveItemGame(ctx, q, source, store, ItemGame{Title: game.Title, IDs: ids})
-}
-
-func resolveGame(ctx context.Context, q *sqlc.Queries, ids productIDs, title string) (sql.NullInt64, error) {
-	matched, err := resolveProducts(ctx, q, ids)
-	if errors.Is(err, errAmbiguousProduct) {
-		return sql.NullInt64{}, nil
-	}
-	normalized := matching.Normalize(title)
-	if err != nil || matched.Valid || normalized == "" {
-		return matched, err
-	}
-	games, err := q.GiveawayGamesByTitle(ctx, normalized)
-	return uniqueGame(games, err)
-}
-
-func uniqueGame(games []int64, err error) (sql.NullInt64, error) {
-	if err != nil || len(games) != 1 {
-		return sql.NullInt64{}, err
-	}
-	return sql.NullInt64{Int64: games[0], Valid: true}, nil
-}
-
-var errAmbiguousProduct = errors.New("conflicting giveaway product identifiers")
-
-func resolveProducts(ctx context.Context, q *sqlc.Queries, ids productIDs) (sql.NullInt64, error) {
-	var matched sql.NullInt64
 	for _, shop := range shops {
+		if source == sourceEpic && shop.store != sourceEpic {
+			continue
+		}
 		for _, id := range ids[shop.store] {
-			game, err := q.GiveawayGameByProduct(ctx, sqlc.GiveawayGameByProductParams{Store: shop.store, StoreProductID: id})
-			switch {
-			case errors.Is(err, sql.ErrNoRows):
-				continue
-			case err != nil:
-				return sql.NullInt64{}, err
-			case matched.Valid && matched != game:
-				return sql.NullInt64{}, errAmbiguousProduct
-			default:
-				matched = game
+			l.products = append(l.products, [2]string{shop.store, id})
+		}
+	}
+	return l
+}
+
+// Multiple products and aliases may point at one game. Conflicting matches
+// are deliberately unresolved and must not fall through to a weaker rule.
+type candidate struct {
+	game      sql.NullInt64
+	ambiguous bool
+}
+
+func (c *candidate) add(id int64) {
+	if c.game.Valid && c.game.Int64 != id {
+		c.ambiguous = true
+	}
+	c.game = sql.NullInt64{Int64: id, Valid: true}
+}
+
+func resolveBatch(ctx context.Context, q *sqlc.Queries, lookups []lookup) error {
+	var pairs [][2]string
+	for _, l := range lookups {
+		pairs = append(pairs, l.products...)
+	}
+	products := map[[2]string]int64{}
+	if len(pairs) > 0 {
+		data, err := json.Marshal(pairs)
+		if err != nil {
+			return err
+		}
+		rows, err := q.GiveawayGamesByProducts(ctx, string(data))
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			products[[2]string{r.Store, r.StoreProductID}] = r.GameID.Int64
+		}
+	}
+	var pending []lookup
+	var titles []string
+	for _, l := range lookups {
+		var c candidate
+		for _, pair := range l.products {
+			if id, ok := products[pair]; ok {
+				c.add(id)
+			}
+		}
+		if c.game.Valid {
+			if !c.ambiguous {
+				*l.result = c.game
+			}
+			continue
+		}
+		if l.title == "" || (l.source == sourceLuna && l.store == "") {
+			continue
+		}
+		titles = append(titles, l.title)
+		pending = append(pending, l)
+	}
+	type titleKey struct{ title, store string }
+	matches := map[titleKey]candidate{}
+	for batch := range slices.Chunk(titles, 4000) {
+		aliases := make([]sql.NullString, len(batch))
+		for i, title := range batch {
+			aliases[i] = sql.NullString{String: title, Valid: true}
+		}
+		rows, err := q.GiveawayGamesByTitles(ctx, sqlc.GiveawayGamesByTitlesParams{Titles: batch, Aliases: aliases})
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			for _, title := range []string{r.NormalizedTitle, r.IgdbNormalizedTitle.String} {
+				if title == "" {
+					continue
+				}
+				for _, store := range []string{"", r.Store} {
+					key := titleKey{title, store}
+					c := matches[key]
+					c.add(r.ID)
+					matches[key] = c
+				}
 			}
 		}
 	}
-	return matched, nil
+	for _, l := range pending {
+		c := matches[titleKey{l.title, l.store}]
+		// Epic edition promotions can use placeholder catalog IDs. Prefer
+		// exact store titles before accepting a unique cross-store match.
+		if !c.game.Valid && l.source == sourceEpic {
+			c = matches[titleKey{l.title, ""}]
+		}
+		if !c.ambiguous {
+			*l.result = c.game
+		}
+	}
+	return nil
 }

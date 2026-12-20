@@ -54,6 +54,9 @@ func (c *Connector) enrichArtwork(ctx context.Context, items []stores.OwnedItem)
 		if ctx.Err() != nil {
 			break
 		}
+		if items[i].CoverURL != "" && items[i].HeroURL != "" {
+			continue
+		}
 		jobs <- i
 	}
 	close(jobs)

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -59,18 +60,28 @@ var (
 // every request to the source, including manual refreshes.
 type catalogClient struct {
 	client *http.Client
+	mu     sync.Mutex
 	next   time.Time
 }
 
 func (c *catalogClient) request(req *http.Request) ([]byte, *url.URL, error) {
-	if time.Now().Before(c.next) {
+	return c.requestWith(c.client, req)
+}
+func (c *catalogClient) requestWith(client *http.Client, req *http.Request) ([]byte, *url.URL, error) {
+	c.mu.Lock()
+	limited := time.Now().Before(c.next)
+	c.mu.Unlock()
+	if limited {
 		return nil, nil, errLimited
 	}
-	resp, err := c.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, nil, errCatalog
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	}
 	switch resp.StatusCode {
 	case http.StatusOK:
 		data, err := io.ReadAll(io.LimitReader(resp.Body, maxCatalogBody+1))
@@ -80,7 +91,9 @@ func (c *catalogClient) request(req *http.Request) ([]byte, *url.URL, error) {
 		return data, resp.Request.URL, nil
 	case http.StatusTooManyRequests:
 		now := time.Now()
+		c.mu.Lock()
 		c.next = retryTime(resp.Header.Get("Retry-After"), now)
+		c.mu.Unlock()
 		return nil, nil, errLimited
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return nil, nil, errSession

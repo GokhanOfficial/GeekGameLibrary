@@ -33,6 +33,14 @@ func (s *Service) RunDue(ctx context.Context) (int, error) {
 			queued++
 		}
 	}
+	// Recover previously interrupted syncs even when no account is due.
+	pending, err := s.q.MatchListUnmatched(ctx, 1)
+	if err != nil {
+		return queued, fmt.Errorf("sync: check unmatched: %w", err)
+	}
+	if len(pending) == 0 {
+		return queued, nil
+	}
 	if _, err := s.matchUnmatched(ctx); err != nil && ctx.Err() == nil {
 		s.log.ErrorContext(ctx, "sync: matching unmatched products failed", "err", err)
 	}

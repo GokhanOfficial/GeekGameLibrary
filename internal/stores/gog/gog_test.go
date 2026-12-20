@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,7 +49,8 @@ type fake struct {
 	productsFail  int
 	productsBatch []int
 	// gamesdb
-	gamesDBFail int
+	gamesDBFail  int
+	gamesDBCalls []string
 }
 
 func newFake(t *testing.T) *fake {
@@ -233,6 +235,7 @@ func (f *fake) handleGamesDB(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Authorization") != "" {
 		f.t.Errorf("gamesdb: bearer token must not be sent to GamesDB")
 	}
+	f.gamesDBCalls = append(f.gamesDBCalls, r.PathValue("id"))
 	if f.gamesDBFail != 0 {
 		w.WriteHeader(f.gamesDBFail)
 		return
@@ -719,8 +722,11 @@ func TestFetchLibraryBatchesProductsBy50(t *testing.T) {
 	if len(res.Items) != 120 {
 		t.Fatalf("items = %d, want 120", len(res.Items))
 	}
-	if got := fmt.Sprint(f.productsBatch); got != "[50 50 20]" {
-		t.Fatalf("batch sizes = %s, want [50 50 20]", got)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	slices.Sort(f.productsBatch)
+	if got := fmt.Sprint(f.productsBatch); got != "[20 50 50]" {
+		t.Fatalf("batch sizes = %s, want [20 50 50]", got)
 	}
 }
 
@@ -791,5 +797,24 @@ func assertNoLeak(t *testing.T, err error, f *fake) {
 		if strings.Contains(msg, bad) {
 			t.Errorf("error leaks %q: %v", bad, err)
 		}
+	}
+}
+
+func TestFetchLibraryReusesCompleteArtwork(t *testing.T) {
+	f := newFake(t)
+	ref := acct
+	ref.KnownArtwork = map[string]stores.Artwork{
+		"1001": {CoverURL: "https://example.com/cover.jpg", HeroURL: "https://example.com/hero.jpg"},
+		"1002": {HeroURL: "https://example.com/fallback.jpg"},
+	}
+	blob := credsBlob(t, "fake-access-1", "fake-refresh-0", testNow.Add(30*time.Minute))
+	res, err := f.connector().FetchLibrary(t.Context(), ref, blob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(res.Items) != 2 || res.Items[0].CoverURL != ref.KnownArtwork["1001"].CoverURL || res.Items[0].HeroURL != ref.KnownArtwork["1001"].HeroURL || !slices.Equal(f.gamesDBCalls, []string{"1002"}) {
+		t.Fatalf("GamesDB calls: %v", f.gamesDBCalls)
 	}
 }

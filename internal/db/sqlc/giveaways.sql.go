@@ -11,47 +11,35 @@ import (
 	"strings"
 )
 
-const giveawayGameByProduct = `-- name: GiveawayGameByProduct :one
-SELECT game_id FROM store_products WHERE store = ? AND store_product_id = ? AND game_id IS NOT NULL
+const giveawayGamesByProducts = `-- name: GiveawayGamesByProducts :many
+SELECT p.store, p.store_product_id, p.game_id
+FROM json_each(?1) AS pair
+CROSS JOIN store_products p
+WHERE p.store = json_extract(pair.value, '$[0]')
+  AND p.store_product_id = json_extract(pair.value, '$[1]')
+  AND p.game_id IS NOT NULL
 `
 
-type GiveawayGameByProductParams struct {
+type GiveawayGamesByProductsRow struct {
 	Store          string
 	StoreProductID string
+	GameID         sql.NullInt64
 }
 
-func (q *Queries) GiveawayGameByProduct(ctx context.Context, arg GiveawayGameByProductParams) (sql.NullInt64, error) {
-	row := q.db.QueryRowContext(ctx, giveawayGameByProduct, arg.Store, arg.StoreProductID)
-	var game_id sql.NullInt64
-	err := row.Scan(&game_id)
-	return game_id, err
-}
-
-const giveawayGamesByStoreTitle = `-- name: GiveawayGamesByStoreTitle :many
-SELECT g.id FROM games g
-WHERE (g.normalized_title = ?1 OR g.igdb_normalized_title = ?1)
-  AND EXISTS (SELECT 1 FROM store_products sp WHERE sp.game_id = g.id AND sp.store = ?2)
-LIMIT 2
-`
-
-type GiveawayGamesByStoreTitleParams struct {
-	NormalizedTitle string
-	Store           string
-}
-
-func (q *Queries) GiveawayGamesByStoreTitle(ctx context.Context, arg GiveawayGamesByStoreTitleParams) ([]int64, error) {
-	rows, err := q.db.QueryContext(ctx, giveawayGamesByStoreTitle, arg.NormalizedTitle, arg.Store)
+// Each input is a [store, product ID] pair. Probe the composite unique index.
+func (q *Queries) GiveawayGamesByProducts(ctx context.Context, pairs interface{}) ([]GiveawayGamesByProductsRow, error) {
+	rows, err := q.db.QueryContext(ctx, giveawayGamesByProducts, pairs)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []int64
+	var items []GiveawayGamesByProductsRow
 	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
+		var i GiveawayGamesByProductsRow
+		if err := rows.Scan(&i.Store, &i.StoreProductID, &i.GameID); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -62,25 +50,63 @@ func (q *Queries) GiveawayGamesByStoreTitle(ctx context.Context, arg GiveawayGam
 	return items, nil
 }
 
-const giveawayGamesByTitle = `-- name: GiveawayGamesByTitle :many
-SELECT id FROM games
-WHERE normalized_title = ?1 OR igdb_normalized_title = ?1
-LIMIT 2
+const giveawayGamesByTitles = `-- name: GiveawayGamesByTitles :many
+SELECT DISTINCT g.id, g.normalized_title, g.igdb_normalized_title,
+       CAST(COALESCE(p.store, '') AS TEXT) AS store
+FROM games g LEFT JOIN store_products p ON p.game_id = g.id
+WHERE g.normalized_title IN (/*SLICE:titles*/?)
+   OR g.igdb_normalized_title IN (/*SLICE:aliases*/?)
 `
 
-func (q *Queries) GiveawayGamesByTitle(ctx context.Context, normalizedTitle string) ([]int64, error) {
-	rows, err := q.db.QueryContext(ctx, giveawayGamesByTitle, normalizedTitle)
+type GiveawayGamesByTitlesParams struct {
+	Titles  []string
+	Aliases []sql.NullString
+}
+
+type GiveawayGamesByTitlesRow struct {
+	ID                  int64
+	NormalizedTitle     string
+	IgdbNormalizedTitle sql.NullString
+	Store               string
+}
+
+// Include games without products for the unrestricted fallback.
+func (q *Queries) GiveawayGamesByTitles(ctx context.Context, arg GiveawayGamesByTitlesParams) ([]GiveawayGamesByTitlesRow, error) {
+	query := giveawayGamesByTitles
+	var queryParams []interface{}
+	if len(arg.Titles) > 0 {
+		for _, v := range arg.Titles {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:titles*/?", strings.Repeat(",?", len(arg.Titles))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:titles*/?", "NULL", 1)
+	}
+	if len(arg.Aliases) > 0 {
+		for _, v := range arg.Aliases {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:aliases*/?", strings.Repeat(",?", len(arg.Aliases))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:aliases*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []int64
+	var items []GiveawayGamesByTitlesRow
 	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
+		var i GiveawayGamesByTitlesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.NormalizedTitle,
+			&i.IgdbNormalizedTitle,
+			&i.Store,
+		); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

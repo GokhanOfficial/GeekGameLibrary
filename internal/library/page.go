@@ -6,13 +6,20 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"slices"
+	"sort"
 	"strings"
+	"sync"
 	"unicode"
 
 	"golang.org/x/text/collate"
 	"golang.org/x/text/language"
 	"golang.org/x/text/unicode/norm"
+
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
 )
 
 // Page size limits of the paginated listing (D31).
@@ -71,6 +78,7 @@ type Page struct {
 	Limit         int             `json:"limit"`
 	HasMore       bool            `json:"hasMore"`
 	NextOffset    *int            `json:"nextOffset"`
+	Body          []byte          `json:"-"` // encoded once for both the ETag and HTTP response
 	ETag          string          `json:"-"`
 }
 
@@ -87,64 +95,52 @@ func fold(s string) string {
 	}, s)
 }
 
-// matches reports whether the folded needle occurs in the title, the sort title
-// or a genre.
-func (e scopeEntry) matches(needle string) bool {
+// Cache genre matches within a search. Games often share a genre list.
+func matches(g *sqlc.LibGameIndexRow, needle string, genres map[string]bool) bool {
 	has := func(s string) bool { return strings.Contains(fold(s), needle) }
-	return has(e.game.Title) || has(e.game.SortTitle) || slices.ContainsFunc(parseGenres(e.game.Genres), has)
-}
-
-// ownsAny reports whether a visible owner has the game in one of the stores.
-func (a *agg) ownsAny(want []string) bool {
-	for _, set := range a.owners {
-		for _, st := range want {
-			if set[st] {
-				return true
-			}
-		}
+	if has(g.Title) || (g.Title != g.SortTitle && has(g.SortTitle)) {
+		return true
 	}
-	return false
+	if hit, ok := genres[g.Genres]; ok {
+		return hit
+	}
+	hit := slices.ContainsFunc(parseGenres(g.Genres), has)
+	genres[g.Genres] = hit
+	return hit
 }
 
-// sortEntries orders by the sort key, then by title (case- and accent-blind,
-// numbers by value, in the locale's alphabet), then by id, so that offsets are
-// stable between requests.
-func sortEntries(entries []scopeEntry, key, locale string) []scopeEntry {
-	tag := language.English
+type ranked struct {
+	id, value int64
+	title     string
+	key       []byte
+}
+
+var english = sync.Pool{New: func() any { return collate.New(language.English, collate.Loose, collate.Numeric) }}
+var turkish = sync.Pool{New: func() any { return collate.New(language.Turkish, collate.Loose, collate.Numeric) }}
+
+// Compare numeric fields first. Only games tied on the primary value need
+// title keys. The buffer must live through the sort and is local to this call.
+func sortEntries(entries []ranked, locale string) {
+	pool := &english
 	if locale == "tr" {
-		tag = language.Turkish
+		pool = &turkish
 	}
-	col := collate.New(tag, collate.Loose, collate.Numeric) // not safe for concurrent use
+	col := pool.Get().(*collate.Collator)
+	defer pool.Put(col)
 	var buf collate.Buffer
-	type ranked struct {
-		scopeEntry
-		value int64
-		title []byte
-	}
-	list := make([]ranked, len(entries))
-	for i, e := range entries {
-		r := ranked{scopeEntry: e, title: col.KeyFromString(&buf, e.game.SortTitle)}
-		switch key {
-		case SortByRecent:
-			if e.agg.hasLast {
-				r.value = e.agg.lastPlayed
-			}
-		case SortByPlaytime:
-			r.value = -1 // unknown playtime goes after zero
-			if e.agg.hasPlay {
-				r.value = e.agg.playtime
-			}
+	key := func(r *ranked) []byte {
+		if r.key == nil {
+			r.key = col.KeyFromString(&buf, r.title)
 		}
-		list[i] = r
+		return r.key
 	}
-	slices.SortFunc(list, func(a, b ranked) int {
-		return cmp.Or(cmp.Compare(b.value, a.value), bytes.Compare(a.title, b.title), cmp.Compare(a.game.ID, b.game.ID))
+	sort.Slice(entries, func(i, j int) bool {
+		a, b := &entries[i], &entries[j]
+		if a.value != b.value {
+			return a.value > b.value
+		}
+		return cmp.Or(bytes.Compare(key(a), key(b)), cmp.Compare(a.id, b.id)) < 0
 	})
-	out := make([]scopeEntry, len(list))
-	for i, r := range list {
-		out[i] = r.scopeEntry
-	}
-	return out
 }
 
 // Page returns one page of a scope's library. Cards, and their signed image
@@ -163,63 +159,102 @@ func (s *Service) Page(ctx context.Context, userID int64, sc Scope, q PageQuery)
 	p := &Page{Summary: v.summary, Offset: q.Offset, Limit: q.Limit}
 	needle := fold(strings.TrimSpace(q.Search))
 	members := len(v.summary.Members)
-	present := map[string]bool{}
-	var matched []scopeEntry
-	for _, e := range v.entries {
-		if isObscure(e.game, e.agg, v.now) {
-			p.ObscureCount++
-			if q.HideObscure {
+	var present, want storeMask
+	for _, st := range q.Stores {
+		want |= storeBit(st)
+	}
+	genres := map[string]bool{}
+	matched := make([]ranked, 0, len(v.ids))
+	for ids := range slices.Chunk(v.ids, gameBatchSize) {
+		games, err := s.q.LibGameIndex(ctx, sqlc.LibGameIndexParams{Ids: ids, Needle: needle})
+		if err != nil {
+			return nil, err
+		}
+		for i := range games {
+			g := &games[i]
+			a := v.games[g.ID]
+			if obscureIndex(g, a, v.now) {
+				p.ObscureCount++
+				if q.HideObscure {
+					continue
+				}
+			}
+			mine := a.mine != 0
+			everyone := members > 0 && len(a.owners) >= members
+			p.Total++
+			if mine {
+				p.Counts.Mine++
+			} else {
+				p.Counts.Missing++
+			}
+			if everyone {
+				p.Counts.Everyone++
+			}
+			present |= a.visibleStores
+			if sc.Group {
+				if (q.Own == OwnMine && !mine) || (q.Own == OwnMissing && mine) || (q.Own == OwnEveryone && !everyone) {
+					continue
+				}
+				if len(q.Owners) > 0 && !slices.ContainsFunc(q.Owners, func(u int64) bool { return a.owner(u) != nil }) {
+					continue
+				}
+			}
+			if len(q.Stores) > 0 && a.visibleStores&want == 0 {
 				continue
 			}
-		}
-		mine := len(e.agg.mine) > 0
-		everyone := members > 0 && len(e.agg.owners) >= members
-		p.Total++
-		if mine {
-			p.Counts.Mine++
-		} else {
-			p.Counts.Missing++
-		}
-		if everyone {
-			p.Counts.Everyone++
-		}
-		for _, set := range e.agg.owners {
-			for st := range set {
-				present[st] = true
-			}
-		}
-
-		if sc.Group {
-			if (q.Own == OwnMine && !mine) || (q.Own == OwnMissing && mine) || (q.Own == OwnEveryone && !everyone) {
+			if needle != "" && !matches(g, needle, genres) {
 				continue
 			}
-			if len(q.Owners) > 0 && !slices.ContainsFunc(q.Owners, func(u int64) bool { return e.agg.owners[u] != nil }) {
-				continue
+			r := ranked{id: g.ID, title: g.SortTitle}
+			switch q.Sort {
+			case SortByRecent:
+				r.value = a.lastPlayed
+			case SortByPlaytime:
+				r.value = -1
+				if a.hasPlay {
+					r.value = a.playtime
+				}
 			}
+			matched = append(matched, r)
 		}
-		if len(q.Stores) > 0 && !e.agg.ownsAny(q.Stores) {
-			continue
-		}
-		if needle != "" && !e.matches(needle) {
-			continue
-		}
-		matched = append(matched, e)
 	}
 	p.Counts.All = p.Total
-	p.PresentStores = storeList(present)
+	p.PresentStores = present.list()
 	p.FilteredTotal = len(matched)
 
 	start := min(q.Offset, len(matched))
 	end := start + min(q.Limit, len(matched)-start)
 	p.Games = make([]Card, 0, end-start)
 	if start < end {
-		for _, e := range sortEntries(matched, q.Sort, q.Locale)[start:end] {
-			p.Games = append(p.Games, s.card(e.game, e.agg, v.order, v.now))
+		sortEntries(matched, q.Locale)
+		page := matched[start:end]
+		ids := make([]int64, len(page))
+		for i, r := range page {
+			ids[i] = r.id
+		}
+		games, err := s.q.LibGamesByIDs(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
+		byID := make(map[int64]*sqlc.Game, len(games))
+		for i := range games {
+			byID[games[i].ID] = &games[i]
+		}
+		for _, id := range ids {
+			if g := byID[id]; g != nil {
+				p.Games = append(p.Games, s.card(*g, v.games[id], v.order, v.now))
+			}
 		}
 	}
 	if end < len(matched) {
 		p.HasMore, p.NextOffset = true, &end
 	}
-	p.ETag, err = contentTag(p)
-	return p, err
+	p.Body, err = json.Marshal(p)
+	if err != nil {
+		return nil, err
+	}
+	p.Body = append(p.Body, '\n')
+	hash := sha256.Sum256(p.Body)
+	p.ETag = hex.EncodeToString(hash[:16])
+	return p, nil
 }

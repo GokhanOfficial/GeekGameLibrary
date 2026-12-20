@@ -350,6 +350,28 @@ func (q *Queries) MatchGetProduct(ctx context.Context, id int64) (StoreProduct, 
 	return i, err
 }
 
+const matchHasDuplicateCandidates = `-- name: MatchHasDuplicateCandidates :one
+SELECT CAST(EXISTS (
+    SELECT 1 FROM games g
+    WHERE g.igdb_id IS NULL AND g.normalized_title NOT LIKE '~%'
+      AND NOT EXISTS (SELECT 1 FROM store_products p
+                      WHERE p.game_id = g.id AND (p.match_locked = 1 OR p.igdb_id IS NOT NULL))
+      AND (EXISTS (SELECT 1 FROM games other
+                   WHERE other.normalized_title = g.normalized_title AND other.id != g.id)
+        OR EXISTS (SELECT 1 FROM games other
+                   WHERE other.igdb_normalized_title = g.normalized_title AND other.igdb_id IS NOT NULL))
+) AS INTEGER)
+`
+
+// Games without an IGDB id, locked product or IGDB-resolved product: the
+// candidates of duplicate reconciliation.
+func (q *Queries) MatchHasDuplicateCandidates(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, matchHasDuplicateCandidates)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const matchInsertGame = `-- name: MatchInsertGame :one
 INSERT INTO games (title, sort_title, normalized_title, cover_url, hero_url, created_at)
 VALUES (?, ?, ?, ?, ?, ?)
@@ -709,8 +731,6 @@ type MatchListUnclaimedGamesRow struct {
 	HeroUrl         sql.NullString
 }
 
-// Games without an IGDB id, locked product or IGDB-resolved product: the
-// candidates of duplicate reconciliation.
 func (q *Queries) MatchListUnclaimedGames(ctx context.Context) ([]MatchListUnclaimedGamesRow, error) {
 	rows, err := q.db.QueryContext(ctx, matchListUnclaimedGames)
 	if err != nil {

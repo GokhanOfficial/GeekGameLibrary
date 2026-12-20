@@ -130,6 +130,7 @@ func (s *Service) Merge(ctx context.Context, targetID int64, sourceIDs []int64) 
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.bannerGeneration++
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return AdminGame{}, fmt.Errorf("matching: begin: %w", err)
@@ -218,6 +219,7 @@ type SplitResult struct {
 func (s *Service) Split(ctx context.Context, productID int64) (SplitResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.bannerGeneration++
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return SplitResult{}, fmt.Errorf("matching: begin: %w", err)

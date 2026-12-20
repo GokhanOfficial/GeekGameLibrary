@@ -103,9 +103,13 @@ type LinkedAccount struct {
 
 // AccountRef identifies the account being synced.
 type AccountRef struct {
-	ID         int64
-	ExternalID string
+	KnownArtwork map[string]Artwork // optional snapshot keyed by product ID
+	ID           int64
+	ExternalID   string
 }
+
+// Artwork contains previously resolved store URLs.
+type Artwork struct{ CoverURL, HeroURL string }
 
 // LibraryResult is a full snapshot of an account's owned products.
 type LibraryResult struct {

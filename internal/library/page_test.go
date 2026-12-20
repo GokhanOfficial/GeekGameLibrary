@@ -205,7 +205,7 @@ func TestPageMatchesSnapshot(t *testing.T) {
 
 			first := f.page(me, sc, q)
 			counts := OwnershipCounts{All: len(base)}
-			present := map[string]bool{}
+			var present storeMask
 			for _, c := range base {
 				if c.Mine {
 					counts.Mine++
@@ -217,14 +217,14 @@ func TestPageMatchesSnapshot(t *testing.T) {
 				}
 				for _, o := range c.Owners {
 					for _, s := range o.Stores {
-						present[s] = true
+						present |= storeBit(s)
 					}
 				}
 			}
 			if first.Counts != counts || first.Total != len(base) || first.FilteredTotal != len(want) || first.ObscureCount != obscure ||
-				!slices.Equal(first.PresentStores, storeList(present)) {
+				!slices.Equal(first.PresentStores, present.list()) {
 				t.Fatalf("%s %+v: counts %+v/%+v total %d/%d filtered %d/%d obscure %d/%d stores %v/%v", sc, q, first.Counts, counts,
-					first.Total, len(base), first.FilteredTotal, len(want), first.ObscureCount, obscure, first.PresentStores, storeList(present))
+					first.Total, len(base), first.FilteredTotal, len(want), first.ObscureCount, obscure, first.PresentStores, present.list())
 			}
 			a, _ := json.Marshal(first.Summary)
 			b, _ := json.Marshal(snap.Summary)
@@ -374,5 +374,31 @@ func TestPagePerformanceAndSigning(t *testing.T) {
 		_, _ = zw.Write(body)
 		_ = zw.Close()
 		t.Logf("%s: %d of %d games in %v, %d URLs signed, %d bytes JSON, %d bytes gzip", name, len(p.Games), p.Total, took, signed, len(body), z.Len())
+	}
+}
+
+func BenchmarkServicePage(b *testing.B) {
+	f := newFx(b)
+	me := f.user("admin")
+	res, err := devseed.Seed(f.ctx, f.db, devseed.Options{Users: 4, Games: 3000, OwnedFraction: 0.5, BaseUserID: me, Seed: 42, Now: f.now})
+	if err != nil {
+		b.Fatal(err)
+	}
+	sc := Scope{Group: true, GroupID: res.GroupID}
+	for _, tc := range []struct {
+		name string
+		q    PageQuery
+	}{
+		{"title", PageQuery{}}, {"playtime", PageQuery{Sort: SortByPlaytime}}, {"search", PageQuery{Search: "a", Sort: SortByPlaytime}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				p, err := f.svc.Page(f.ctx, me, sc, tc.q)
+				if err != nil || len(p.Games) != DefaultPageLimit {
+					b.Fatalf("page: %v", err)
+				}
+			}
+		})
 	}
 }

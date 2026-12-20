@@ -195,6 +195,9 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, out a
 		return 0, errUpstream
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	}
 	switch resp.StatusCode {
 	case http.StatusOK:
 		data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))

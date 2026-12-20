@@ -95,13 +95,13 @@ func (s *lunaSource) catalog(ctx context.Context) ([]lunaEntry, error) {
 	if err != nil {
 		return nil, errCatalog
 	}
-	s.http.client.Jar = jar
-	defer func() { s.http.client.Jar = nil }()
+	client := *s.http.client
+	client.Jar = jar
 	req, err := lunaRequest(ctx, http.MethodGet, s.endpoint, "")
 	if err != nil {
 		return nil, err
 	}
-	body, origin, err := s.http.request(req)
+	body, origin, err := s.http.requestWith(&client, req)
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +119,7 @@ func (s *lunaSource) catalog(ctx context.Context) ([]lunaEntry, error) {
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("csrf-token", token)
-	body, _, err = s.http.request(req)
+	body, _, err = s.http.requestWith(&client, req)
 	if err != nil {
 		return nil, err
 	}

@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { RouterProvider } from '@tanstack/react-router'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import './i18n'
+import { translationsReady } from './i18n'
 import './index.css'
 import { setCsrfRefresher, setUnauthorizedHandler } from '@/api/client'
 import { meQuery, replaceSession } from '@/api/queries'
@@ -35,6 +35,7 @@ async function boot() {
   })
 
   initTheme()
+  await translationsReady
 
   const root = document.getElementById('root')
   if (!root) throw new Error('missing #root element')

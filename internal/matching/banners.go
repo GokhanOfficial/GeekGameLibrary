@@ -49,6 +49,7 @@ func (s *Service) ResetBanners(ctx context.Context) (int64, error) {
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("matching: reset banners commit: %w", err)
 	}
+	s.bannerGeneration++
 	if s.SteamGridDBEnabled() {
 		s.Nudge()
 	}
@@ -77,12 +78,13 @@ func (s *Service) RefreshBanners(ctx context.Context) (int, error) {
 
 func (s *Service) bannerBatch(ctx context.Context) (updated, listed int, err error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	generation := s.bannerGeneration
 	now := s.now()
 	rows, err := s.q.MatchListGamesNeedingBanners(ctx, sqlc.MatchListGamesNeedingBannersParams{
 		SgdbCheckedAt: sql.NullInt64{Int64: now.Add(-MetadataMaxAge).Unix(), Valid: true},
 		Limit:         int64(s.batch),
 	})
+	s.mu.Unlock()
 	if err != nil {
 		return 0, 0, fmt.Errorf("matching: list banner queue: %w", err)
 	}
@@ -121,6 +123,12 @@ func (s *Service) bannerBatch(ctx context.Context) (updated, listed int, err err
 		}
 	}
 
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// A reset can clear a timestamp that was already NULL.
+	if generation != s.bannerGeneration {
+		return 0, 0, nil
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, 0, fmt.Errorf("matching: banners begin: %w", err)
@@ -150,5 +158,6 @@ func (s *Service) bannerBatch(ctx context.Context) (updated, listed int, err err
 	if err := tx.Commit(); err != nil {
 		return 0, 0, fmt.Errorf("matching: banners commit: %w", err)
 	}
+	s.bannerGeneration++
 	return updated, len(rows), nil
 }

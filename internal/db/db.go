@@ -37,6 +37,8 @@ func openPath(ctx context.Context, path string) (*sql.DB, error) {
 		"busy_timeout(5000)",
 		"foreign_keys(1)",
 		"synchronous(NORMAL)",
+		"cache_size(-16000)",
+		"temp_store(MEMORY)",
 	} {
 		q.Add("_pragma", p)
 	}
@@ -49,6 +51,7 @@ func openPath(ctx context.Context, path string) (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
+	conn.SetMaxIdleConns(8)
 	if err := conn.PingContext(ctx); err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("open database: %w", err)

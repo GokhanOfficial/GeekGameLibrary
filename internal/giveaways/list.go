@@ -5,6 +5,7 @@ package giveaways
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"slices"
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
@@ -166,16 +167,7 @@ func (s *Service) snapshot(ctx context.Context, mature bool, out *Response) ([]s
 // when the snapshot was written (for example after a user claims a giveaway and
 // syncs their library before the next hourly giveaway refresh).
 func (s *Service) resolveMissingGames(ctx context.Context, rows []sqlc.Giveaway, games []sqlc.GiveawayGame) error {
-	var missing bool
-	for _, game := range games {
-		if !game.GameID.Valid {
-			missing = true
-			break
-		}
-	}
-	if !missing {
-		return nil
-	}
+	var lookups []lookup
 	byID := make(map[int64]sqlc.Giveaway, len(rows))
 	for _, row := range rows {
 		byID[row.ID] = row
@@ -188,13 +180,15 @@ func (s *Service) resolveMissingGames(ctx context.Context, rows []sqlc.Giveaway,
 		if !ok {
 			continue
 		}
-		matched, err := resolveStoredGame(ctx, s.q, row.Source, row.RedeemStore.String, games[i])
-		if err != nil {
-			return err
+		var ids productIDs
+		if raw := games[i].StoreIds; raw != "" {
+			if err := json.Unmarshal([]byte(raw), &ids); err != nil {
+				return err
+			}
 		}
-		games[i].GameID = matched
+		lookups = append(lookups, newLookup(row.Source, row.RedeemStore.String, games[i].Title, ids, &games[i].GameID))
 	}
-	return nil
+	return resolveBatch(ctx, s.q, lookups)
 }
 
 func intPtr(n sql.NullInt64) *int64 {

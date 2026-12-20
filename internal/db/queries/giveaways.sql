@@ -56,16 +56,19 @@ ON CONFLICT(itad_id) DO UPDATE SET shop_ids = excluded.shop_ids, checked_at = ex
 -- name: ITADPurgeLookups :exec
 DELETE FROM itad_games WHERE checked_at <= sqlc.arg(cutoff);
 
--- name: GiveawayGameByProduct :one
-SELECT game_id FROM store_products WHERE store = ? AND store_product_id = ? AND game_id IS NOT NULL;
+-- Each input is a [store, product ID] pair. Probe the composite unique index.
+-- name: GiveawayGamesByProducts :many
+SELECT p.store, p.store_product_id, p.game_id
+FROM json_each(sqlc.arg(pairs)) AS pair
+CROSS JOIN store_products p
+WHERE p.store = json_extract(pair.value, '$[0]')
+  AND p.store_product_id = json_extract(pair.value, '$[1]')
+  AND p.game_id IS NOT NULL;
 
--- name: GiveawayGamesByTitle :many
-SELECT id FROM games
-WHERE normalized_title = sqlc.arg(normalized_title) OR igdb_normalized_title = sqlc.arg(normalized_title)
-LIMIT 2;
-
--- name: GiveawayGamesByStoreTitle :many
-SELECT g.id FROM games g
-WHERE (g.normalized_title = sqlc.arg(normalized_title) OR g.igdb_normalized_title = sqlc.arg(normalized_title))
-  AND EXISTS (SELECT 1 FROM store_products sp WHERE sp.game_id = g.id AND sp.store = sqlc.arg(store))
-LIMIT 2;
+-- Include games without products for the unrestricted fallback.
+-- name: GiveawayGamesByTitles :many
+SELECT DISTINCT g.id, g.normalized_title, g.igdb_normalized_title,
+       CAST(COALESCE(p.store, '') AS TEXT) AS store
+FROM games g LEFT JOIN store_products p ON p.game_id = g.id
+WHERE g.normalized_title IN (sqlc.slice('titles'))
+   OR g.igdb_normalized_title IN (sqlc.slice('aliases'));

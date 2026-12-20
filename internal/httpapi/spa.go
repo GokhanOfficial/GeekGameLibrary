@@ -3,6 +3,9 @@
 package httpapi
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"path"
@@ -23,6 +26,25 @@ const (
 // work. Hashed build output under /assets/ is cached forever; everything else
 // must be revalidated.
 func spaHandler(dist fs.FS) http.Handler {
+	files := map[string]spaFile{}
+	if dist != nil {
+		_ = fs.WalkDir(dist, ".", func(name string, d fs.DirEntry, err error) error {
+			if err != nil || !d.Type().IsRegular() {
+				return nil
+			}
+			body, err := fs.ReadFile(dist, name)
+			if err != nil {
+				return nil
+			}
+			f := spaFile{body: body, tag: fmt.Sprintf(`W/"%x"`, sha256.Sum256(body))}
+			switch path.Ext(name) {
+			case ".js", ".css", ".html", ".svg", ".json":
+				f.compressed = gzipBytes(body)
+			}
+			files[name] = f
+			return nil
+		})
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
@@ -35,7 +57,7 @@ func spaHandler(dist fs.FS) http.Handler {
 			name = "index.html"
 		}
 
-		if name != "index.html" && serveFile(w, r, dist, name) {
+		if name != "index.html" && serveFile(w, r, files, name) {
 			return
 		}
 		// A missing hashed asset must be a real 404, not HTML.
@@ -43,7 +65,7 @@ func spaHandler(dist fs.FS) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		if !serveFile(w, r, dist, "index.html") {
+		if !serveFile(w, r, files, "index.html") {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -54,33 +76,31 @@ func spaHandler(dist fs.FS) http.Handler {
 	})
 }
 
-// serveFile serves name from dist and reports whether it existed as a regular file.
-func serveFile(w http.ResponseWriter, r *http.Request, dist fs.FS, name string) bool {
-	f, err := dist.Open(name)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || info.IsDir() {
-		return false
-	}
-	rs, ok := f.(readSeeker)
+type spaFile struct {
+	body, compressed []byte
+	tag              string
+}
+
+func serveFile(w http.ResponseWriter, r *http.Request, files map[string]spaFile, name string) bool {
+	f, ok := files[name]
 	if !ok {
 		return false
 	}
-
+	w.Header().Set("ETag", f.tag)
+	body := f.body
+	if f.compressed != nil {
+		w.Header().Add("Vary", "Accept-Encoding")
+		if acceptsGzip(r) {
+			body = f.compressed
+			w.Header().Set("Content-Encoding", "gzip")
+		}
+	}
 	switch {
 	case strings.HasPrefix(name, "assets/"):
 		w.Header().Set("Cache-Control", cacheImmutable)
 	default:
 		w.Header().Set("Cache-Control", cacheRevalidate)
 	}
-	http.ServeContent(w, r, name, time.Time{}, rs)
+	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(body))
 	return true
-}
-
-type readSeeker interface {
-	Read(p []byte) (int, error)
-	Seek(offset int64, whence int) (int64, error)
 }

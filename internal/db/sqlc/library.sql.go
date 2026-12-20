@@ -11,6 +11,130 @@ import (
 	"strings"
 )
 
+const libGameCounts = `-- name: LibGameCounts :many
+WITH visible AS (
+SELECT DISTINCT gm.group_id, a.user_id, p.game_id
+FROM group_members me
+JOIN group_members gm ON gm.group_id = me.group_id
+JOIN users u ON u.id = gm.user_id AND u.disabled_at IS NULL
+JOIN store_accounts a ON a.user_id = gm.user_id
+JOIN ownerships o ON o.account_id = a.id AND o.missing_since IS NULL
+JOIN store_products p ON p.id = o.product_id AND p.game_id IS NOT NULL
+LEFT JOIN hidden_games h ON h.user_id = gm.user_id AND h.game_id = p.game_id
+WHERE me.user_id = ? AND h.user_id IS NULL
+)
+SELECT group_id, user_id, COUNT(*) AS games, CAST(0 AS INTEGER) AS is_group
+FROM visible GROUP BY group_id, user_id
+UNION ALL
+SELECT group_id, 0, COUNT(DISTINCT game_id), 1 FROM visible GROUP BY group_id
+`
+
+type LibGameCountsRow struct {
+	GroupID int64
+	UserID  int64
+	Games   int64
+	IsGroup int64
+}
+
+// Share the visible rows across member and group counts.
+func (q *Queries) LibGameCounts(ctx context.Context, userID int64) ([]LibGameCountsRow, error) {
+	rows, err := q.db.QueryContext(ctx, libGameCounts, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LibGameCountsRow
+	for rows.Next() {
+		var i LibGameCountsRow
+		if err := rows.Scan(
+			&i.GroupID,
+			&i.UserID,
+			&i.Games,
+			&i.IsGroup,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const libGameIndex = `-- name: LibGameIndex :many
+SELECT id, sort_title,
+       CAST(CASE WHEN ?1 != '' THEN title ELSE '' END AS TEXT) AS title,
+       CAST(CASE WHEN ?1 != '' THEN genres ELSE '' END AS TEXT) AS genres,
+       igdb_id, igdb_rating_count, igdb_critic_count, igdb_hypes, igdb_age_ratings_count
+FROM games WHERE id IN (/*SLICE:ids*/?)
+`
+
+type LibGameIndexParams struct {
+	Needle interface{}
+	Ids    []int64
+}
+
+type LibGameIndexRow struct {
+	ID                  int64
+	SortTitle           string
+	Title               string
+	Genres              string
+	IgdbID              sql.NullInt64
+	IgdbRatingCount     sql.NullInt64
+	IgdbCriticCount     sql.NullInt64
+	IgdbHypes           sql.NullInt64
+	IgdbAgeRatingsCount sql.NullInt64
+}
+
+// The visible IDs already came from the scope's ownership rows.
+func (q *Queries) LibGameIndex(ctx context.Context, arg LibGameIndexParams) ([]LibGameIndexRow, error) {
+	query := libGameIndex
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.Needle)
+	if len(arg.Ids) > 0 {
+		for _, v := range arg.Ids {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:ids*/?", strings.Repeat(",?", len(arg.Ids))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:ids*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LibGameIndexRow
+	for rows.Next() {
+		var i LibGameIndexRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.SortTitle,
+			&i.Title,
+			&i.Genres,
+			&i.IgdbID,
+			&i.IgdbRatingCount,
+			&i.IgdbCriticCount,
+			&i.IgdbHypes,
+			&i.IgdbAgeRatingsCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const libGamesByIDs = `-- name: LibGamesByIDs :many
 SELECT id, title, sort_title, normalized_title, igdb_id, summary, genres, release_date, cover_url, hero_url, logo_url, metadata_source, metadata_updated_at, created_at, hero_source, sgdb_checked_at, igdb_normalized_title, igdb_rating_count, igdb_critic_count, igdb_hypes, igdb_age_ratings_count, ttb_hastily_s, ttb_normally_s, ttb_completely_s, ttb_count, ttb_checked_at FROM games WHERE id IN (/*SLICE:ids*/?)
 `
@@ -175,111 +299,6 @@ func (q *Queries) LibGroupEntries(ctx context.Context, arg LibGroupEntriesParams
 	return items, nil
 }
 
-const libGroupGameCounts = `-- name: LibGroupGameCounts :many
-SELECT gm.group_id, COUNT(DISTINCT p.game_id) AS games
-FROM group_members me
-JOIN group_members gm ON gm.group_id = me.group_id
-JOIN users u ON u.id = gm.user_id AND u.disabled_at IS NULL
-JOIN store_accounts a ON a.user_id = gm.user_id
-JOIN ownerships o ON o.account_id = a.id AND o.missing_since IS NULL
-JOIN store_products p ON p.id = o.product_id AND p.game_id IS NOT NULL
-LEFT JOIN hidden_games h ON h.user_id = gm.user_id AND h.game_id = p.game_id
-WHERE me.user_id = ? AND h.user_id IS NULL
-GROUP BY gm.group_id
-`
-
-type LibGroupGameCountsRow struct {
-	GroupID int64
-	Games   int64
-}
-
-// Distinct visible games in each of the caller's groups.
-func (q *Queries) LibGroupGameCounts(ctx context.Context, userID int64) ([]LibGroupGameCountsRow, error) {
-	rows, err := q.db.QueryContext(ctx, libGroupGameCounts, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []LibGroupGameCountsRow
-	for rows.Next() {
-		var i LibGroupGameCountsRow
-		if err := rows.Scan(&i.GroupID, &i.Games); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const libGroupGames = `-- name: LibGroupGames :many
-SELECT g.id, g.title, g.sort_title, g.normalized_title, g.igdb_id, g.summary, g.genres, g.release_date, g.cover_url, g.hero_url, g.logo_url, g.metadata_source, g.metadata_updated_at, g.created_at, g.hero_source, g.sgdb_checked_at, g.igdb_normalized_title, g.igdb_rating_count, g.igdb_critic_count, g.igdb_hypes, g.igdb_age_ratings_count, g.ttb_hastily_s, g.ttb_normally_s, g.ttb_completely_s, g.ttb_count, g.ttb_checked_at FROM games g
-WHERE g.id IN (
-    SELECT p.game_id
-    FROM group_members gm
-    JOIN users u ON u.id = gm.user_id AND u.disabled_at IS NULL
-    JOIN store_accounts a ON a.user_id = gm.user_id
-    JOIN ownerships o ON o.account_id = a.id AND o.missing_since IS NULL
-    JOIN store_products p ON p.id = o.product_id AND p.game_id IS NOT NULL
-    WHERE gm.group_id = ?
-)
-`
-
-func (q *Queries) LibGroupGames(ctx context.Context, groupID int64) ([]Game, error) {
-	rows, err := q.db.QueryContext(ctx, libGroupGames, groupID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []Game
-	for rows.Next() {
-		var i Game
-		if err := rows.Scan(
-			&i.ID,
-			&i.Title,
-			&i.SortTitle,
-			&i.NormalizedTitle,
-			&i.IgdbID,
-			&i.Summary,
-			&i.Genres,
-			&i.ReleaseDate,
-			&i.CoverUrl,
-			&i.HeroUrl,
-			&i.LogoUrl,
-			&i.MetadataSource,
-			&i.MetadataUpdatedAt,
-			&i.CreatedAt,
-			&i.HeroSource,
-			&i.SgdbCheckedAt,
-			&i.IgdbNormalizedTitle,
-			&i.IgdbRatingCount,
-			&i.IgdbCriticCount,
-			&i.IgdbHypes,
-			&i.IgdbAgeRatingsCount,
-			&i.TtbHastilyS,
-			&i.TtbNormallyS,
-			&i.TtbCompletelyS,
-			&i.TtbCount,
-			&i.TtbCheckedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const libGroupMembers = `-- name: LibGroupMembers :many
 SELECT u.id, u.display_name, u.avatar_hue
 FROM group_members gm
@@ -339,6 +358,62 @@ func (q *Queries) LibGroupName(ctx context.Context, arg LibGroupNameParams) (Lib
 	var i LibGroupNameRow
 	err := row.Scan(&i.ID, &i.Name)
 	return i, err
+}
+
+const libGroupOwnershipByGames = `-- name: LibGroupOwnershipByGames :many
+SELECT p.game_id, a.user_id, CAST(h.user_id IS NOT NULL AS INTEGER) AS hidden
+FROM store_products p
+JOIN ownerships o ON o.product_id = p.id AND o.missing_since IS NULL
+JOIN store_accounts a ON a.id = o.account_id
+JOIN group_members gm ON gm.user_id = a.user_id
+JOIN users u ON u.id = gm.user_id AND u.disabled_at IS NULL
+LEFT JOIN hidden_games h ON h.user_id = a.user_id AND h.game_id = p.game_id
+WHERE gm.group_id = ? AND p.game_id IN (/*SLICE:game_ids*/?)
+`
+
+type LibGroupOwnershipByGamesParams struct {
+	GroupID int64
+	GameIds []sql.NullInt64
+}
+
+type LibGroupOwnershipByGamesRow struct {
+	GameID sql.NullInt64
+	UserID int64
+	Hidden int64
+}
+
+func (q *Queries) LibGroupOwnershipByGames(ctx context.Context, arg LibGroupOwnershipByGamesParams) ([]LibGroupOwnershipByGamesRow, error) {
+	query := libGroupOwnershipByGames
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.GroupID)
+	if len(arg.GameIds) > 0 {
+		for _, v := range arg.GameIds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:game_ids*/?", strings.Repeat(",?", len(arg.GameIds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:game_ids*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LibGroupOwnershipByGamesRow
+	for rows.Next() {
+		var i LibGroupOwnershipByGamesRow
+		if err := rows.Scan(&i.GameID, &i.UserID, &i.Hidden); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const libGroupRows = `-- name: LibGroupRows :many
@@ -426,49 +501,6 @@ func (q *Queries) LibIsHidden(ctx context.Context, arg LibIsHiddenParams) (int64
 	var count int64
 	err := row.Scan(&count)
 	return count, err
-}
-
-const libMemberGameCounts = `-- name: LibMemberGameCounts :many
-SELECT gm.group_id, a.user_id, COUNT(DISTINCT p.game_id) AS games
-FROM group_members me
-JOIN group_members gm ON gm.group_id = me.group_id
-JOIN users u ON u.id = gm.user_id AND u.disabled_at IS NULL
-JOIN store_accounts a ON a.user_id = gm.user_id
-JOIN ownerships o ON o.account_id = a.id AND o.missing_since IS NULL
-JOIN store_products p ON p.id = o.product_id AND p.game_id IS NOT NULL
-LEFT JOIN hidden_games h ON h.user_id = gm.user_id AND h.game_id = p.game_id
-WHERE me.user_id = ? AND h.user_id IS NULL
-GROUP BY gm.group_id, a.user_id
-`
-
-type LibMemberGameCountsRow struct {
-	GroupID int64
-	UserID  int64
-	Games   int64
-}
-
-// Distinct visible games per group member, for the library switcher.
-func (q *Queries) LibMemberGameCounts(ctx context.Context, userID int64) ([]LibMemberGameCountsRow, error) {
-	rows, err := q.db.QueryContext(ctx, libMemberGameCounts, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []LibMemberGameCountsRow
-	for rows.Next() {
-		var i LibMemberGameCountsRow
-		if err := rows.Scan(&i.GroupID, &i.UserID, &i.Games); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const libMembersOfMyGroups = `-- name: LibMembersOfMyGroups :many
@@ -646,54 +678,46 @@ func (q *Queries) LibPersonalGameCount(ctx context.Context, userID int64) (int64
 	return count, err
 }
 
-const libPersonalGames = `-- name: LibPersonalGames :many
-SELECT g.id, g.title, g.sort_title, g.normalized_title, g.igdb_id, g.summary, g.genres, g.release_date, g.cover_url, g.hero_url, g.logo_url, g.metadata_source, g.metadata_updated_at, g.created_at, g.hero_source, g.sgdb_checked_at, g.igdb_normalized_title, g.igdb_rating_count, g.igdb_critic_count, g.igdb_hypes, g.igdb_age_ratings_count, g.ttb_hastily_s, g.ttb_normally_s, g.ttb_completely_s, g.ttb_count, g.ttb_checked_at FROM games g
-WHERE g.id IN (
-    SELECT p.game_id
-    FROM store_accounts a
-    JOIN ownerships o ON o.account_id = a.id AND o.missing_since IS NULL
-    JOIN store_products p ON p.id = o.product_id AND p.game_id IS NOT NULL
-    WHERE a.user_id = ?
-)
+const libPersonalOwnershipByGames = `-- name: LibPersonalOwnershipByGames :many
+SELECT p.game_id, a.user_id, CAST(0 AS INTEGER) AS hidden
+FROM store_products p
+JOIN ownerships o ON o.product_id = p.id AND o.missing_since IS NULL
+JOIN store_accounts a ON a.id = o.account_id
+WHERE a.user_id = ? AND p.game_id IN (/*SLICE:game_ids*/?)
 `
 
-func (q *Queries) LibPersonalGames(ctx context.Context, userID int64) ([]Game, error) {
-	rows, err := q.db.QueryContext(ctx, libPersonalGames, userID)
+type LibPersonalOwnershipByGamesParams struct {
+	UserID  int64
+	GameIds []sql.NullInt64
+}
+
+type LibPersonalOwnershipByGamesRow struct {
+	GameID sql.NullInt64
+	UserID int64
+	Hidden int64
+}
+
+func (q *Queries) LibPersonalOwnershipByGames(ctx context.Context, arg LibPersonalOwnershipByGamesParams) ([]LibPersonalOwnershipByGamesRow, error) {
+	query := libPersonalOwnershipByGames
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.UserID)
+	if len(arg.GameIds) > 0 {
+		for _, v := range arg.GameIds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:game_ids*/?", strings.Repeat(",?", len(arg.GameIds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:game_ids*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Game
+	var items []LibPersonalOwnershipByGamesRow
 	for rows.Next() {
-		var i Game
-		if err := rows.Scan(
-			&i.ID,
-			&i.Title,
-			&i.SortTitle,
-			&i.NormalizedTitle,
-			&i.IgdbID,
-			&i.Summary,
-			&i.Genres,
-			&i.ReleaseDate,
-			&i.CoverUrl,
-			&i.HeroUrl,
-			&i.LogoUrl,
-			&i.MetadataSource,
-			&i.MetadataUpdatedAt,
-			&i.CreatedAt,
-			&i.HeroSource,
-			&i.SgdbCheckedAt,
-			&i.IgdbNormalizedTitle,
-			&i.IgdbRatingCount,
-			&i.IgdbCriticCount,
-			&i.IgdbHypes,
-			&i.IgdbAgeRatingsCount,
-			&i.TtbHastilyS,
-			&i.TtbNormallyS,
-			&i.TtbCompletelyS,
-			&i.TtbCount,
-			&i.TtbCheckedAt,
-		); err != nil {
+		var i LibPersonalOwnershipByGamesRow
+		if err := rows.Scan(&i.GameID, &i.UserID, &i.Hidden); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

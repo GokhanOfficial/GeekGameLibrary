@@ -10,11 +10,13 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"slices"
 	stdsync "sync"
 	"time"
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/crypto"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc/bulk"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/matching"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/stores"
 )
@@ -360,7 +362,16 @@ func (s *Service) run(ctx context.Context, id int64) {
 	}
 
 	fetchCtx, cancel := context.WithTimeout(ctx, s.fetchTimeout)
-	res, ferr := conn.FetchLibrary(fetchCtx, stores.AccountRef{ID: id, ExternalID: acct.ExternalID}, creds)
+	ref := stores.AccountRef{ID: id, ExternalID: acct.ExternalID}
+	if acct.Store == string(stores.GOG) {
+		if rows, err := s.q.SyncKnownGOGArtwork(fetchCtx, id); err == nil {
+			ref.KnownArtwork = make(map[string]stores.Artwork, len(rows))
+			for _, r := range rows {
+				ref.KnownArtwork[r.StoreProductID] = stores.Artwork{CoverURL: r.CoverUrl.String, HeroURL: r.HeroUrl.String}
+			}
+		}
+	}
+	res, ferr := conn.FetchLibrary(fetchCtx, ref, creds)
 	cancel()
 
 	// Rotated credentials are persisted first, even when the fetch failed:
@@ -384,7 +395,16 @@ func (s *Service) run(ctx context.Context, id int64) {
 		}
 		return
 	}
-	if _, err := s.matchUnmatched(context.WithoutCancel(ctx)); err != nil {
+	if !slices.ContainsFunc(res.Items, func(item stores.OwnedItem) bool { return item.ProductID != "" }) {
+		return
+	}
+	match := s.matchUnmatched
+	if m, ok := s.matcher.(interface {
+		MatchAfterSync(context.Context) (int, error)
+	}); ok {
+		match = m.MatchAfterSync
+	}
+	if _, err := match(context.WithoutCancel(ctx)); err != nil {
 		log.ErrorContext(ctx, "sync: matching failed", "err", err)
 	}
 }
@@ -457,9 +477,14 @@ func (s *Service) apply(ctx context.Context, acct sqlc.StoreAccount, fetched []s
 	if err != nil {
 		return fmt.Errorf("list owned: %w", err)
 	}
+	upserts, err := bulk.Prepare(ctx, tx)
+	if err != nil {
+		return fmt.Errorf("prepare upserts: %w", err)
+	}
+	defer func() { _ = upserts.Close() }()
 	seen := make(map[int64]struct{}, len(items))
 	for _, it := range items {
-		pid, err := q.SyncUpsertProduct(ctx, sqlc.SyncUpsertProductParams{
+		pid, err := upserts.SyncUpsertProduct(ctx, bulk.SyncUpsertProductParams{
 			Store:          acct.Store,
 			StoreProductID: it.ProductID,
 			Title:          itemTitle(it),
@@ -476,7 +501,7 @@ func (s *Service) apply(ctx context.Context, acct sqlc.StoreAccount, fetched []s
 			return fmt.Errorf("upsert product: %w", err)
 		}
 		seen[pid] = struct{}{}
-		if err := q.SyncUpsertOwnership(ctx, sqlc.SyncUpsertOwnershipParams{
+		if err := upserts.SyncUpsertOwnership(ctx, bulk.SyncUpsertOwnershipParams{
 			AccountID:       acct.ID,
 			ProductID:       pid,
 			PlaytimeMinutes: nullInt(it.PlaytimeMinutes),

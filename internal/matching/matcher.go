@@ -133,6 +133,10 @@ func MatchUnmatched(ctx context.Context, conn *sql.DB, now func() time.Time) (in
 
 // matchBatch returns how many products it matched and how many it looked at.
 func matchBatch(ctx context.Context, conn *sql.DB, now time.Time) (matched, listed int, err error) {
+	pending, err := sqlc.New(conn).MatchListUnmatched(ctx, 1)
+	if err != nil || len(pending) == 0 {
+		return 0, 0, err
+	}
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, 0, fmt.Errorf("matching: begin: %w", err)

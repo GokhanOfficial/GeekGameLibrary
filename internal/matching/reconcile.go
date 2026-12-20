@@ -19,6 +19,13 @@ import (
 func (s *Service) ReconcileDuplicates(ctx context.Context) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	has, err := s.q.MatchHasDuplicateCandidates(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("matching: check duplicates: %w", err)
+	}
+	if has == 0 {
+		return 0, nil
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, fmt.Errorf("matching: begin: %w", err)

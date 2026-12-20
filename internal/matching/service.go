@@ -76,8 +76,9 @@ type Service struct {
 
 	interval, backoff time.Duration
 
-	mu    sync.Mutex // one writing batch at a time
-	nudge chan struct{}
+	bannerGeneration uint64     // guarded by mu
+	mu               sync.Mutex // one writing batch at a time
+	nudge            chan struct{}
 }
 
 // NewService returns a Service.
@@ -191,6 +192,15 @@ func (s *Service) Pass(ctx context.Context) error {
 // looks the product up again later. It returns how many products were
 // matched.
 func (s *Service) MatchUnmatched(ctx context.Context) (int, error) {
+	return s.matchUnmatched(ctx, false)
+}
+
+// MatchAfterSync also checks for changed external IDs on existing products.
+func (s *Service) MatchAfterSync(ctx context.Context) (int, error) {
+	return s.matchUnmatched(ctx, true)
+}
+
+func (s *Service) matchUnmatched(ctx context.Context, synced bool) (int, error) {
 	total := 0
 	for {
 		n, listed, err := s.unmatchedBatch(ctx)
@@ -201,6 +211,9 @@ func (s *Service) MatchUnmatched(ctx context.Context) (int, error) {
 		if listed < s.batch {
 			break
 		}
+	}
+	if total == 0 && !synced {
+		return 0, nil
 	}
 	if err := s.reconcileAndLog(ctx); err != nil {
 		return total, err
