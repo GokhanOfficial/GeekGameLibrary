@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package httpapi
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/kratos/kratostest"
+)
+
+func TestKratosProxyOnlyServesTheListedRoutes(t *testing.T) {
+	k := kratostest.New(t)
+	srv, _ := newTestServerOpts(t, testDist, "", testOpts{kratos: k})
+	c := newClient(t, srv)
+	for _, r := range [][2]string{
+		{"GET", "/self-service/registration/browser"}, {"POST", "/self-service/registration"},
+		{"GET", "/self-service/registration/api"}, {"GET", "/self-service/login/api"},
+		{"GET", "/self-service/recovery/browser"}, {"POST", "/self-service/recovery"},
+		{"GET", "/admin/identities"}, {"POST", "/admin/identities"}, {"GET", "/schemas"},
+		{"GET", "/"}, {"PUT", "/self-service/login"}, {"GET", "/self-service/login"},
+		{"DELETE", "/sessions/../admin/identities/1"}, {"DELETE", "/sessions/a%2Fb"}, {"DELETE", "/sessions/"},
+		{"GET", "/sessions/whoami/../../admin/identities"},
+	} {
+		st, _, raw := c.raw(r[0], "/_auth"+r[1], nil)
+		if st != 404 && (st < 300 || st > 399) { // ServeMux redirects unclean paths
+			t.Errorf("%s %s = %d %s", r[0], r[1], st, raw)
+		}
+	}
+	if last := k.LastRequest(); last != nil {
+		t.Fatalf("a blocked request reached Kratos: %s %s", last.Method, last.URL)
+	}
+	if st, body, _ := c.call("GET", "/_auth/self-service/login/browser", nil); st != 200 || body["id"] != "flow-1" {
+		t.Fatalf("login flow = %d %v", st, body)
+	}
+}
+
+func TestKratosProxyForwardsOnlyWhatKratosNeeds(t *testing.T) {
+	k := kratostest.New(t)
+	srv, _ := newTestServerOpts(t, testDist, "https://ggl.example.com", testOpts{kratos: k})
+	req, _ := http.NewRequest("GET", srv.URL+"/_auth/self-service/login/browser?refresh=true", nil)
+	for _, name := range []string{"ory_kratos_session", "csrf_token_abc", "ory_kratos_continuity", "other_app_session"} {
+		req.AddCookie(&http.Cookie{Name: name, Value: "v"})
+	}
+	req.Header.Set("X-Forwarded-For", "203.0.113.9")
+	req.Header.Set("X-Forwarded-Proto", "gopher")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	got := k.LastRequest()
+	if got.URL.Path != "/self-service/login/browser" || got.URL.RawQuery != "refresh=true" {
+		t.Fatalf("forwarded %s", got.URL)
+	}
+	if ck := got.Header.Get("Cookie"); strings.Contains(ck, "other_app") || len(got.Cookies()) != 3 {
+		t.Fatalf("Cookie = %q", ck)
+	}
+	if got.Header.Get("X-Forwarded-Proto") != "https" || got.Header.Get("X-Forwarded-For") != "127.0.0.1" {
+		t.Fatalf("forwarding headers = %v", got.Header)
+	}
+	if resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("Cache-Control = %q", resp.Header.Get("Cache-Control"))
+	}
+}
+
+func TestKratosProxyBodyRules(t *testing.T) {
+	w := newWorld(t)
+	c := newClient(t, w.srv)
+	const path = "/_auth/self-service/login?flow=f"
+	st, body, _ := c.call("POST", path, "identifier=admin&password=x", "Content-Type", "application/x-www-form-urlencoded")
+	if st != 415 || errCode(body) != "unsupported_media_type" {
+		t.Fatalf("form post = %d %v", st, body)
+	}
+	st, body, _ = c.call("POST", path, `{"method":"password","password":"`+strings.Repeat("x", 70000)+`"}`)
+	if st != 413 || errCode(body) != "body_too_large" {
+		t.Fatalf("large body = %d %v", st, body)
+	}
+}
+
+func TestKratosProxyLimitsSecondFactorGuesses(t *testing.T) {
+	w := newWorld(t)
+	c := newClient(t, w.srv)
+	last := 0
+	for range 20 {
+		if last, _, _ = c.call("POST", "/_auth/self-service/login?flow=f", map[string]string{"method": "totp", "totp_code": "000000"}); last == 429 {
+			break
+		}
+	}
+	if last != 429 {
+		t.Fatalf("TOTP guesses never limited: %d", last)
+	}
+	// A password login of the same client is counted separately.
+	if st, body, _ := c.signIn("admin", testPassword); st != 200 {
+		t.Fatalf("password login = %d %v", st, body)
+	}
+}
+
+func TestKratosProxyWhenKratosIsDown(t *testing.T) {
+	w := newWorld(t)
+	w.kratos.Close()
+	st, body, _ := newClient(t, w.srv).call("GET", "/_auth/self-service/login/browser", nil)
+	if st != 503 || errCode(body) != "auth_unavailable" {
+		t.Fatalf("proxy with kratos down = %d %v", st, body)
+	}
+	if strings.Contains(toJSON(body), "127.0.0.1") {
+		t.Fatalf("internal address leaked: %v", body)
+	}
+}
+
+func TestCentralKratosIsNotProxied(t *testing.T) {
+	srv, _ := newTestServerOpts(t, testDist, "", testOpts{central: true})
+	resp, body := get(t, srv.URL+"/_auth/self-service/login/browser")
+	if resp.StatusCode != 200 || body != "<html>app</html>" {
+		t.Fatalf("central mode serves /_auth: %d %q", resp.StatusCode, body)
+	}
+}

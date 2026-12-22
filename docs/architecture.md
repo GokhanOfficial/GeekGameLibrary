@@ -3,7 +3,8 @@
 GeekGameLibrary is one Go binary that serves a JSON API, an embedded React single-page app, and a signed image proxy, backed by one SQLite file. Decisions behind this design are in [decisions.md](decisions.md).
 
 ```
-browser ──► /api/v1/*   JSON API (session cookie + CSRF)
+browser ──► /api/v1/*   JSON API (Kratos session cookie + CSRF)
+        ──► /_auth/*    Ory Kratos public API, allowlisted (bundled Kratos only)
         ──► /img/*      signed image proxy (no session, cacheable)
         ──► /*          embedded SPA (index.html fallback)
 
@@ -12,6 +13,7 @@ Go binary ─┬─ httpapi ── auth, users, invites, groups, library, accoun
            ├─ matching ─ IGDB client + title normalizer
            ├─ giveaways ─ hourly snapshots and library ownership ─► ITAD, Epic, Amazon Luna
            ├─ imgproxy
+           ├─ kratos ─── /sessions/whoami ─► bundled or central Ory Kratos
            └─ db (SQLite, WAL) ── /data/ggl.db
 ```
 
@@ -26,7 +28,8 @@ internal/
     migrations/          goose SQL migrations (embedded)
     queries/             sqlc query files
     sqlc/                generated code (do not edit)
-  auth/                  argon2id, sessions, CSRF, login rate limiting
+  auth/                  session check and cache, account linking, CSRF, rate limiting
+  kratos/                Ory Kratos client (whoami, registration)
   users/ groups/ invites/
   library/               unified, personal and group library queries and filters
   stores/                connector interface, shared types, registry
@@ -39,6 +42,7 @@ internal/
   httpapi/               router, middleware, handlers, error mapping
   httpjson/              shared JSON response/decoding helpers and the error shape
 web/                     Vite + React app; `web/embed.go` embeds `web/dist`
+kratos/                  configuration and account script of the bundled Ory Kratos
 docs/                    decisions, architecture, roadmap, legacy notes
 .github/workflows/       CI, image publish, upstream watch
 ```
@@ -51,8 +55,7 @@ All ids are integers unless noted. Timestamps are UTC Unix seconds.
 
 | Table | Purpose | Key columns |
 |---|---|---|
-| `users` | Accounts | `username` (unique, case-insensitive), `display_name`, `password_hash`, `role` (`admin`/`user`), `locale`, `theme`, `default_group_id`, `hide_obscure`, `disabled_at` |
-| `sessions` | Login sessions | `token_hash` (SHA-256 of cookie value), `user_id`, `expires_at`, `last_seen_at`, `user_agent` |
+| `users` | Accounts | `username` (unique, case-insensitive), `display_name`, `kratos_id` (unique, null until linked), `role` (`admin`/`user`, mirrors Kratos), `locale`, `theme`, `default_group_id`, `hide_obscure`, `disabled_at` |
 | `invites` | Instance and group invites | `token_hash`, `kind` (`instance`/`group`), `group_id`, `created_by`, `expires_at`, `max_uses`, `use_count` |
 | `groups` | Sharing groups | `name`, `created_by` |
 | `group_members` | Membership | PK (`group_id`, `user_id`), `role` (`owner`/`member`), `joined_at` |
@@ -68,8 +71,7 @@ All ids are integers unless noted. Timestamps are UTC Unix seconds.
 | `giveaway_games` | Games included in each giveaway | PK (`giveaway_id`, `position`), nullable ITAD UUID, store product IDs, artwork URLs, nullable canonical `game_id` |
 | `itad_games` | Cached shop ID lookup results, including misses | ITAD UUID `itad_id`, `shop_ids` (JSON), `checked_at` |
 | `giveaway_sync` | Giveaway refresh health | Primary key `source`, last successful `updated_at`, nullable `last_error` code |
-| `user_oidc_identities` | Linked OIDC identities | PK (`issuer`, `subject`), `user_id`, `email`, `created_at` |
-| `oidc_flows` | Short-lived encrypted OIDC auth and first-run setup state | PK `token_hash`, `kind` (`auth`/`setup`), `ciphertext`, `expires_at` |
+| `user_oidc_identities` | Identities from the former OIDC sign-in, read only to link accounts (D34) | PK (`issuer`, `subject`), `user_id`, `email`, `created_at` |
 | `settings` | Admin-panel runtime settings | `key`, `value` (JSON) |
 | `games_fts` | FTS5 index over `games.title` | maintained by triggers |
 
@@ -149,13 +151,14 @@ Ownership resolves Epic games by their `namespace:catalogItemID`, falling back t
 ## HTTP API
 
 - JSON under `/api/v1`. Errors use one shape: `{"error": {"code": "...", "message": "..."}}`. Internal error text never reaches clients.
-- Session cookie (HttpOnly, SameSite=Lax, Path=/) holds 32 random bytes. When `GGL_BASE_URL` is https it is Secure and named `__Host-ggl_session` (the `__Host-` prefix makes browsers refuse a copy planted from a sibling subdomain or over plain http, and forbids a `Domain` attribute); over plain http, for development, it is `ggl_session`. The server reads only the name that matches its configuration, and logout also expires the old unprefixed names. Existing sessions end when an instance first switches to the prefixed names; the `sessions` row stores only their SHA-256. Each user can have 20 active sessions, with the oldest evicted on creation. Sessions last 30 days, sliding; `last_seen_at`/`expires_at` are written at most once per 10 minutes. Lookups reject expired sessions and disabled users and read the role on every request. Password change revokes the user's other sessions.
-- CSRF: the token is `base64url(HMAC-SHA256(csrfKey, session token hash))`, so it is stateless and bound to one session. It is returned in the `csrfToken` field of `/auth/me`, `/auth/login`, `/setup` and sign-up responses, which is what the SPA reads, and is also set in a non-HttpOnly cookie (`__Host-ggl_csrf` over https, `ggl_csrf` over plain http) for development tooling; the server never reads that cookie; with a session, unsafe methods must echo it in `X-CSRF-Token` (constant-time compare). In addition, every unsafe API request from a cross-origin browser context is rejected using `Sec-Fetch-Site` / `Origin` (Go's `http.CrossOriginProtection`, with the `GGL_BASE_URL` origin trusted); this is the only CSRF defense for anonymous endpoints (login, setup). JSON bodies require `Content-Type: application/json`, are capped at 64 KiB and reject unknown fields.
-- Passwords: argon2id, PHC string, m=19 MiB, t=2, p=1 (OWASP baseline; about 40 ms on one arm64 core), at most 2 hashes at once; a request waits at most 3 s for a hash slot and then gets `503 server_busy` with `Retry-After`. Unknown usernames are verified against a dummy hash to equalize timing; hashes are upgraded on login when parameters change. Passwords are 10 characters to 256 bytes; usernames 3 to 32 of `[A-Za-z0-9_.-]`.
-- Login rate limiting is in memory, per client IP (IPv6 by /64; 20 free failures) and per IP/username pair (5 free failures). Each further failure locks the key for 30 s doubling up to 15 min; responses are 429 with `Retry-After`. An attempt is reserved before the password is hashed and counts against the budget while in flight, so a parallel burst cannot pass the check before the first failure is recorded: at most free failures + 1 attempts per key run at once, the rest get 429 (`Retry-After: 1`), and a reservation turns into a failure or is released on success. Invalid invite tokens have their own per-IP budget (10 free failures, same backoff), separate from login, so spraying invite links cannot lock logins out. The client address comes from `X-Forwarded-For` (right-most address that is not a trusted proxy) only when the peer is in `GGL_TRUSTED_PROXIES`; `CF-Connecting-IP` is honored on top of that only with `GGL_TRUST_CF_CONNECTING_IP=true`. The server logs a startup warning when `GGL_BASE_URL` is https but no trusted proxy is configured, because every client then shares the proxy's address.
+- Session (D34): the `ory_kratos_session` cookie, set by Ory Kratos. For every request with one, the server calls `KRATOS_INTERNAL_URL/sessions/whoami` with that cookie only and requires `active: true`. Positive answers are cached in memory for 20 seconds under the SHA-256 of the cookie, and parallel requests share one call; failures are never cached. `POST /auth/logout` drops the session and refuses it from then on, even if a parallel check was under way. Without an answer from Kratos the request gets `503 auth_unavailable`. A missing second factor is `403 second_factor_required`.
+- Users and roles: `users.kratos_id` finds the user. The first time, an existing user is linked in one transaction, by the id of the former OIDC sign-in or by verified email, or a new one is created. Admin means `metadata_public.role` equals `ADMIN_ROLE_NAME` or a verified email is in `ADMIN_EMAILS`, decided from the same whoami answer. A user disabled in the admin panel is refused whatever Kratos says.
+- `/_auth/` proxy: only when `KRATOS_PUBLIC_URL` is a path. It forwards an allowlist of public login, settings, logout and session routes (see [api.md](api.md#signing-in)), only the cookies Kratos owns, and POST bodies only as JSON. Registration and the admin API are unreachable through it.
+- CSRF: the token is `base64url(HMAC-SHA256(csrfKey, Kratos session id))`, so it is stateless and bound to one session. `/auth/me` returns it and the SPA keeps it in memory; unsafe methods must echo it in `X-CSRF-Token` (constant-time compare). In addition, every unsafe API request from a cross-origin browser context is rejected using `Sec-Fetch-Site` / `Origin` (Go's `http.CrossOriginProtection`, with the `GGL_BASE_URL` origin trusted); this is the only CSRF defense for anonymous endpoints (invite sign-up, the `/_auth/` proxy). JSON bodies require `Content-Type: application/json`, are capped at 64 KiB and reject unknown fields.
+- Request logs never contain an invite token: everything after `/invite/` or `/invites/` is redacted. Sign-up accepts passwords of 10 characters to 256 bytes and usernames of 3 to 32 of `[A-Za-z0-9_.-]`; Kratos applies its own policy on top.
+- Login rate limiting covers the bundled Kratos (a central one needs its own) and is in memory, per client IP (IPv6 by /64; 20 free failures) and per IP/username pair (5 free failures). Each further failure locks the key for 30 s doubling up to 15 min; responses are 429 with `Retry-After`. An attempt is reserved before it is forwarded and counts against the budget while in flight, so a parallel burst cannot pass the check before the first failure is recorded: at most free failures + 1 attempts per key run at once, the rest get 429 (`Retry-After: 1`), and a reservation turns into a failure or is released on success. Invalid invite tokens have their own per-IP budget (10 free failures, same backoff), separate from login, so spraying invite links cannot lock logins out. The client address comes from `X-Forwarded-For` (right-most address that is not a trusted proxy) only when the peer is in `GGL_TRUSTED_PROXIES`; `CF-Connecting-IP` is honored on top of that only with `GGL_TRUST_CF_CONNECTING_IP=true`. The server logs a startup warning when `GGL_BASE_URL` is https but no trusted proxy is configured, because every client then shares the proxy's address.
 - Invite links and username join requests carry their creator's authority: at use/accept time (inside the consuming transaction) a group invite or join request needs a creator who still exists, is enabled and still owns the group, an instance invite one who is still an enabled admin. Disabling or deleting a user revokes their invites and deletes affected pending join requests, and a group ownership transfer (also on user removal) revokes the group's invites and pending join requests. Submitting a username to `POST /api/v1/groups/{id}/members` creates a pending request without direct membership and returns a uniform `202` response to prevent username enumeration; nothing of the target's library is visible until they accept.
-- First-run setup can be gated with `GGL_SETUP_TOKEN`: `POST /setup` then needs the matching `setupToken` (constant-time comparison; wrong guesses share one global rate-limit bucket).
-- An hourly janitor deletes expired `sessions` and `pending_auth` rows.
+- An hourly janitor deletes expired `pending_auth` rows.
 - The SPA is served from the embedded `web/dist`, with an `index.html` fallback for client routes.
 - `/healthz` returns liveness; the binary has a `healthcheck` subcommand for container health checks without curl.
 
@@ -165,17 +168,18 @@ Ownership resolves Epic games by their `namespace:catalogItemID`, falling back t
 
 ## Configuration
 
-Order of precedence: environment > config file > admin-panel setting > default. Values from the environment or file are reported as locked to the admin panel. Environment variables use the `GGL_` prefix.
+Order of precedence: environment > config file > admin-panel setting > default. Values from the environment or file are reported as locked to the admin panel. Environment variables use the `GGL_` prefix, except the Kratos and administrator ones, which are shared with other apps behind the same Kratos.
 
 | Setting | Env | Notes |
 |---|---|---|
 | Master key | `GGL_MASTER_KEY` | Required. 32 random bytes, base64. Startup fails without a valid key. |
-| Public base URL | `GGL_BASE_URL` | Needed for Steam OpenID return URLs and cookies. |
+| Public base URL | `GGL_BASE_URL` | Needed for sign-in, invite links and Steam OpenID return URLs. |
 | Data dir | `GGL_DATA_DIR` | Default `/data`. |
 | Trusted proxies | `GGL_TRUSTED_PROXIES` | Comma-separated IPs/CIDRs of reverse proxies whose `X-Forwarded-For` is trusted for the client IP. Default: none (a startup warning is logged when `GGL_BASE_URL` is https). List only proxies that overwrite this header. |
 | Trust CF-Connecting-IP | `GGL_TRUST_CF_CONNECTING_IP`, file key `trust_cf_connecting_ip` | Default `false`. When `true`, trusted proxies' `CF-Connecting-IP` header identifies the client. Enable it only behind Cloudflare (or a proxy that overwrites the header); any other proxy passes a client-supplied value through, which lets an attacker pick their rate-limit identity. Has no effect without `GGL_TRUSTED_PROXIES`. |
-| Setup token | `GGL_SETUP_TOKEN` | Optional secret, environment only. When set, `POST /setup` (and first-run OIDC admin claim `POST /auth/oidc/complete-setup`) must carry it as `setupToken` (`GET /setup/status` reports `setupTokenRequired`). Recommended for instances exposed before the admin account exists. |
-| OIDC SSO | `GGL_OIDC_ISSUER`, `GGL_OIDC_CLIENT_ID`, `GGL_OIDC_CLIENT_SECRET`, `GGL_OIDC_PROVIDER_NAME`, `GGL_OIDC_SCOPES`, `GGL_OIDC_AUTO_REGISTER`, `GGL_OIDC_DISABLE_LOCAL_LOGIN` | Optional. All three of issuer, client ID and client secret (env only) plus `GGL_BASE_URL` enable OIDC (`<GGL_BASE_URL>/api/v1/auth/oidc/callback`). Off by default. |
+| Ory Kratos | `KRATOS_PUBLIC_URL`, `KRATOS_INTERNAL_URL` | Required. Browser and server address of the Kratos public API. A path such as `/_auth` as public URL turns on the built-in proxy and sign-up from invites. |
+| Account portal | `PORTAL_SETTINGS_URL` | Optional. The app links there instead of rendering the Kratos settings flow. |
+| Administrators | `ADMIN_ROLE_NAME`, `ADMIN_EMAILS` | `metadata_public.role` value (default `admin`) and an optional list of verified addresses. |
 | Steam Web API key | `GGL_STEAM_API_KEY` | Instance-wide key. |
 | IGDB credentials | `GGL_IGDB_CLIENT_ID`, `GGL_IGDB_CLIENT_SECRET` | Twitch application (environment only). Optional: without both, products are matched by title only. With them, a background job matches every product through IGDB and fills metadata. |
 | Giveaway sources | `GGL_GIVEAWAY_SOURCES` / `giveaway_sources` | Comma-separated source IDs. Defaults to `itad,epic,amazon_luna`. |
@@ -186,8 +190,8 @@ Order of precedence: environment > config file > admin-panel setting > default. 
 
 React, Vite, TypeScript, Tailwind CSS, shadcn/ui. TanStack Router for type-safe routes and TanStack Query for server state. i18next for EN and TR. Light and dark themes come from CSS variables and follow the system theme unless the user picks one. The app is built in CI and embedded into the binary.
 
-UI notes: Vitrin tokens live in `web/src/index.css` (light, and `.dark` on `<html>`); component CSS ported from the prototype is in `web/src/styles/`. Library filter state lives in URL search params (`web/src/lib/search.ts`) and is sent to the server, which searches, filters, sorts and pages (`internal/library/page.go`, D31); the app appends pages of 60 with a TanStack infinite query. The cover wall is virtualized (`@tanstack/react-virtual`), with the detail panel as a virtual row below the selected tile, or at the top when that tile is not loaded. `npm run dev:mock` (vite mode `mock`) replaces `fetch` with an in-browser fake API from `web/src/api/mock/`; the import is compiled out of every other build. Mock flags via `?mock=`: `large` (3000 games), `anon`, `setup`, `empty`, `itadoff` (no ITAD key: Epic and Amazon Luna giveaways only), `freeoff` (every giveaway source disabled), `nofree` (no active giveaways).
+UI notes: Vitrin tokens live in `web/src/index.css` (light, and `.dark` on `<html>`); component CSS ported from the prototype is in `web/src/styles/`. Library filter state lives in URL search params (`web/src/lib/search.ts`) and is sent to the server, which searches, filters, sorts and pages (`internal/library/page.go`, D31); the app appends pages of 60 with a TanStack infinite query. The cover wall is virtualized (`@tanstack/react-virtual`), with the detail panel as a virtual row below the selected tile, or at the top when that tile is not loaded. `npm run dev:mock` (vite mode `mock`) replaces `fetch` with an in-browser fake API from `web/src/api/mock/`; the import is compiled out of every other build. Mock flags via `?mock=`: `large` (3000 games), `anon`, `portal` (central sign-in service), `empty`, `itadoff` (no ITAD key: Epic and Amazon Luna giveaways only), `freeoff` (every giveaway source disabled), `nofree` (no active giveaways).
 
 ## Deployment
 
-A multi-stage Dockerfile: Node builds `web/dist`, Go builds a static binary, and the final image is distroless and non-root with `/data` as a volume. CI publishes `linux/amd64` and `linux/arm64` images to GHCR. A `compose.example.yml` shows a minimal deployment behind a reverse proxy.
+A multi-stage Dockerfile: Node builds `web/dist`, Go builds a static binary, and the final image is distroless and non-root with `/data` as a volume. CI publishes `linux/amd64` and `linux/arm64` images to GHCR. `docker-compose.yml` runs the app with a bundled Ory Kratos (SQLite) behind a reverse proxy; `docker-compose.central.yml` connects it to a central one.

@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"strings"
 	"testing"
 )
@@ -32,10 +33,9 @@ func TestServeRefusesBadMasterKey(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var out, errOut bytes.Buffer
 			env := func(k string) string {
-				if k == "GGL_MASTER_KEY" {
-					return key
-				}
-				return ""
+				return map[string]string{
+					"GGL_MASTER_KEY": key, "KRATOS_PUBLIC_URL": "/_auth", "KRATOS_INTERNAL_URL": "http://kratos.example.com",
+				}[k]
 			}
 			if code := run(nil, env, &out, &errOut); code == 0 {
 				t.Fatal("expected non-zero exit")
@@ -47,6 +47,18 @@ func TestServeRefusesBadMasterKey(t *testing.T) {
 				t.Fatal("message leaks the key")
 			}
 		})
+	}
+}
+
+func TestServeRefusesToStartWithoutKratos(t *testing.T) {
+	var out, errOut bytes.Buffer
+	env := func(k string) string {
+		return map[string]string{
+			"GGL_MASTER_KEY": base64.StdEncoding.EncodeToString(make([]byte, 32)), "GGL_DATA_DIR": t.TempDir(), "KRATOS_PUBLIC_URL": "/_auth",
+		}[k]
+	}
+	if code := run(nil, env, &out, &errOut); code == 0 || !strings.Contains(errOut.String(), "KRATOS_INTERNAL_URL") {
+		t.Fatalf("exit %d, message %q", code, errOut.String())
 	}
 }
 

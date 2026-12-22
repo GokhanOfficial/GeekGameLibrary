@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/apierr"
-	"github.com/GokhanOfficial/GeekGameLibrary/internal/auth"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/groups"
@@ -45,28 +44,12 @@ func newEnv(t *testing.T) *env {
 func (e *env) user(name, role string) int64 {
 	e.t.Helper()
 	id, err := e.q.CreateUser(context.Background(), sqlc.CreateUserParams{
-		Username: name, DisplayName: name, PasswordHash: "x", Role: role, PasswordChangedAt: 1, CreatedAt: 1,
+		Username: name, DisplayName: name, Role: role, CreatedAt: 1,
 	})
 	if err != nil {
 		e.t.Fatal(err)
 	}
 	return id
-}
-
-func (e *env) session(userID int64) {
-	e.t.Helper()
-	if _, err := e.db.Exec("INSERT INTO sessions (token_hash, user_id, created_at, expires_at, last_seen_at) VALUES (randomblob(32), ?, 1, 9999999999, 1)", userID); err != nil {
-		e.t.Fatal(err)
-	}
-}
-
-func (e *env) sessions(userID int64) int {
-	e.t.Helper()
-	var n int
-	if err := e.db.QueryRow("SELECT COUNT(*) FROM sessions WHERE user_id = ?", userID).Scan(&n); err != nil {
-		e.t.Fatal(err)
-	}
-	return n
 }
 
 func wantCode(t *testing.T, err error, code string) {
@@ -100,36 +83,7 @@ func TestListShowsEveryUserWithGroupCount(t *testing.T) {
 	}
 }
 
-func TestPatchRoleAndLastAdminGuard(t *testing.T) {
-	e := newEnv(t)
-	ctx := context.Background()
-	a1, a2, bob := e.user("a1", "admin"), e.user("a2", "admin"), e.user("bob", "user")
-
-	if u, err := e.svc.Patch(ctx, a1, bob, PatchInput{Role: ptr("admin")}); err != nil || u.Role != "admin" {
-		t.Fatalf("promote = %+v %v", u, err)
-	}
-	if u, err := e.svc.Patch(ctx, a1, bob, PatchInput{Role: ptr("user")}); err != nil || u.Role != "user" {
-		t.Fatalf("demote = %+v %v", u, err)
-	}
-	if _, err := e.svc.Patch(ctx, a1, a2, PatchInput{Role: ptr("user")}); err != nil { // a1 remains
-		t.Fatal(err)
-	}
-	// a1 is now the only admin: neither demoting nor disabling them is allowed.
-	_, err := e.svc.Patch(ctx, a1, a1, PatchInput{Role: ptr("user")})
-	wantCode(t, err, "last_admin")
-	_, err = e.svc.Patch(ctx, bob, a1, PatchInput{Role: ptr("user")})
-	wantCode(t, err, "last_admin")
-	_, err = e.svc.Patch(ctx, bob, a1, PatchInput{Disabled: ptr(true)})
-	wantCode(t, err, "last_admin")
-	var ve *auth.ValidationError
-	if _, err = e.svc.Patch(ctx, a1, bob, PatchInput{Role: ptr("root")}); !asValidation(err, &ve) {
-		t.Fatalf("bad role = %v", err)
-	}
-	_, err = e.svc.Patch(ctx, a1, 9999, PatchInput{Role: ptr("user")})
-	wantCode(t, err, "not_found")
-}
-
-func TestDisabledAdminDoesNotCountAsLastAdmin(t *testing.T) {
+func TestLastEnabledAdminCannotBeDisabled(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	a1, a2 := e.user("a1", "admin"), e.user("a2", "admin")
@@ -137,36 +91,28 @@ func TestDisabledAdminDoesNotCountAsLastAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 	// a2 is disabled, so a1 is the only enabled admin.
-	_, err := e.svc.Patch(ctx, a2, a1, PatchInput{Role: ptr("user")})
+	_, err := e.svc.Patch(ctx, a2, a1, PatchInput{Disabled: ptr(true)})
 	wantCode(t, err, "last_admin")
 	// Re-enabling a2 lifts the guard.
 	if _, err := e.svc.Patch(ctx, a1, a2, PatchInput{Disabled: ptr(false)}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.svc.Patch(ctx, a2, a1, PatchInput{Role: ptr("user")}); err != nil {
+	if _, err := e.svc.Patch(ctx, a2, a1, PatchInput{Disabled: ptr(true)}); err != nil {
 		t.Fatal(err)
 	}
+	_, err = e.svc.Patch(ctx, a2, 9999, PatchInput{Disabled: ptr(true)})
+	wantCode(t, err, "not_found")
 }
 
-func TestDisableRevokesSessionsAndCannotTargetSelf(t *testing.T) {
+func TestDisableIsIdempotentAndCannotTargetSelf(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	admin, bob := e.user("admin", "admin"), e.user("bob", "user")
-	e.session(bob)
-	e.session(bob)
-	e.session(admin)
-
 	_, err := e.svc.Patch(ctx, admin, admin, PatchInput{Disabled: ptr(true)})
 	wantCode(t, err, "cannot_disable_self")
-	if e.sessions(admin) != 1 {
-		t.Fatal("self-disable attempt touched sessions")
-	}
 	u, err := e.svc.Patch(ctx, admin, bob, PatchInput{Disabled: ptr(true)})
 	if err != nil || u.DisabledAt == nil {
 		t.Fatalf("disable = %+v %v", u, err)
-	}
-	if e.sessions(bob) != 0 || e.sessions(admin) != 1 {
-		t.Fatalf("sessions: bob=%d admin=%d", e.sessions(bob), e.sessions(admin))
 	}
 	// Disabling twice keeps the original timestamp and stays quiet.
 	again, err := e.svc.Patch(ctx, admin, bob, PatchInput{Disabled: ptr(true)})
@@ -211,8 +157,9 @@ func TestDeleteGuards(t *testing.T) {
 	if err := e.svc.Delete(ctx, a1, bob); err != nil {
 		t.Fatal(err)
 	}
-	if n, _ := e.q.CountUsers(ctx); n != 1 {
-		t.Fatalf("users left = %d", n)
+	var n int
+	if err := e.db.QueryRow("SELECT COUNT(*) FROM users").Scan(&n); err != nil || n != 1 {
+		t.Fatalf("users left = %d, %v", n, err)
 	}
 }
 
@@ -252,7 +199,6 @@ func TestDeleteRemovesUserDataAndSettlesOwnedGroups(t *testing.T) {
 		t.Fatal(err)
 	}
 	// dave's default is Shared; carol also has a second group.
-	e.session(owner)
 	if _, err := e.db.Exec("INSERT INTO store_accounts (user_id, store, external_id, display_name, next_sync_at, created_at) VALUES (?, 'steam', 'x', 'x', 0, 0)", owner); err != nil {
 		t.Fatal(err)
 	}
@@ -266,9 +212,6 @@ func TestDeleteRemovesUserDataAndSettlesOwnedGroups(t *testing.T) {
 	}
 	if _, err := e.q.GetGroup(ctx, solo.ID); !apierrIsNoRows(err) {
 		t.Fatalf("solo group should be deleted: %v", err)
-	}
-	if e.sessions(owner) != 0 {
-		t.Fatal("sessions survived deletion")
 	}
 	var accounts int
 	_ = e.db.QueryRow("SELECT COUNT(*) FROM store_accounts").Scan(&accounts)

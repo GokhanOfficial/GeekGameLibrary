@@ -34,11 +34,11 @@ Later (long-term plan): wishlist and price tracking, achievements, installed-gam
 ## Accounts and access
 
 **D8. Registration flow.**
-The first registered user becomes the instance admin. Afterwards there is no open sign-up. The admin creates single-use, expiring invite links. A group owner can add existing users by username or share a group invite link; someone without an account who opens it creates an account and joins the group in one step.
+(The first-admin part is superseded by D34.) There is no open sign-up. The admin creates single-use, expiring invite links. A group owner can add existing users by username or share a group invite link; someone without an account who opens it creates an account and joins the group in one step.
 Roles: instance `admin` / `user`; group `owner` / `member`.
 Planned change right after the MVP: adding by username becomes a request the target must accept (see roadmap).
 
-**D9. Local username and password authentication.**
+**D9. Local username and password authentication.** Superseded by D34.
 Passwords are hashed with argon2id. Sessions are server-side rows referenced by an HttpOnly, Secure, SameSite=Lax cookie, revoked on logout and password change. Login is rate-limited. State-changing requests require a CSRF token. No JWT. OIDC may be added later.
 
 ## Stores and data
@@ -99,7 +99,7 @@ Deviation (owner decision): the landscape strip shows recently added games acros
 **D25. Testing.**
 Core rules (permissions, group visibility, matching, sync safety) are test-driven. Store connectors are tested against recorded, anonymized responses; CI never uses real tokens. Live end-to-end testing with real store accounts happens on a private test deployment.
 
-**D27. Optional OpenID Connect (OIDC) authentication.**
+**D27. Optional OpenID Connect (OIDC) authentication.** Superseded by D34.
 Extends D9. Instances may enable OIDC via `GGL_OIDC_ISSUER`, `GGL_OIDC_CLIENT_ID` and `GGL_OIDC_CLIENT_SECRET` (requires `GGL_BASE_URL`); when unset, authentication remains local username and password only. The flow uses OIDC discovery, Authorization Code with PKCE (`S256`), single-use encrypted state/nonce rows bound to an HttpOnly cookie, and JWKS signature verification. Verified identities are linked by `(issuer, subject)` in `user_oidc_identities` and issue normal server-side sessions (no JWTs to the browser). With `GGL_OIDC_AUTO_REGISTER=true` (the default when OIDC is enabled), authenticated OIDC members get an account automatically on first sign-in. When no users exist yet and `GGL_SETUP_TOKEN` is set, the first OIDC user is prompted for the setup token before receiving the `admin` role. `GGL_OIDC_DISABLE_LOCAL_LOGIN=true` optionally disables local password login and setup.
 
 **D28. Horizontal banner priority and optional SteamGridDB enrichment.**
@@ -129,3 +129,12 @@ GamerPower was evaluated and omitted because its catalog overlaps ITAD and lacks
 
 **D33. Time to beat from IGDB.**
 The game detail card shows average completion times from IGDB's [Game Time to Beat endpoint](https://api-docs.igdb.com/#game-time-to-beat). Times are stored in seconds for rushing to credits, completing the main game with some extras, and reaching 100% completion. The metadata pass with IGDB credentials fetches one extra request per batch and backfills unchecked games immediately. It refreshes estimates with regular metadata or when the last check is more than 30 days old. A failed request preserves the values and check timestamp and is retried by the next background pass. A successful empty batch records the check and preserves any cached estimates. HowLongToBeat has no public API, its [robots.txt](https://howlongtobeat.com/robots.txt) disallows `/api`, and its owner's [terms of use](https://www.ziffdavis.com/terms-of-use) prohibit automated scraping. Completion times are available on game details only.
+
+**D34. Ory Kratos is the only identity and session system.**
+Supersedes D9, D27 and the first-admin part of D8 (owner decision, 2026-12). GeekGameLibrary holds no passwords, runs no sign-in protocol and issues no session of its own. The browser signs in against Kratos with JSON flows inside the app's own login page, and the `ory_kratos_session` cookie is the session. The same build works with a central Kratos and with the bundled `oryd/kratos` container (SQLite); one setting, `KRATOS_PUBLIC_URL`, tells them apart.
+
+- *Every request is checked with Kratos.* The server sends only the session cookie to `/sessions/whoami` and requires `active: true`. Positive answers are cached in memory for 20 seconds under the SHA-256 of the cookie; signing out clears them at once. When Kratos cannot be reached, requests fail with 503: there is no fallback.
+- *Admin fails closed.* A user is an administrator when `metadata_public.role` equals `ADMIN_ROLE_NAME`, or when a **verified** email is listed in `ADMIN_EMAILS`, decided on every request. `users.role` only mirrors the last answer. The admin panel can no longer change roles, because Kratos would overrule it.
+- *Existing users are linked once, without touching their data.* `users.kratos_id` is set on the first sign-in: first by `metadata_public.legacy_casdoor_id` matching a subject in `user_oidc_identities`, then by verified email, compared case-insensitively, and only among users not linked yet. More than one candidate is refused (`account_link_conflict`) and left to the operator (`ggl link-user`). No candidate means a new user. Usernames are never matched, since anyone could pick one.
+- *The app proxies the bundled Kratos.* `/_auth/` forwards an allowlist of public routes, with the login rate limit in front. Registration is not on the list, and the admin API listens on the loopback of its own container only. No additional reverse proxy is needed.
+- *Invites create accounts only with the bundled Kratos.* The server registers the identity after checking the invite. A central Kratos decides on its own who gets an account, so there an invite only adds existing people to a group.

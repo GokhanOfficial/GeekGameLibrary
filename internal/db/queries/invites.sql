@@ -24,6 +24,10 @@ WHERE i.token_hash = ?;
 UPDATE invites SET use_count = use_count + 1
 WHERE id = ? AND use_count < max_uses AND revoked_at IS NULL AND expires_at > ?;
 
+-- Gives back a use that did not lead to an account.
+-- name: RefundInvite :exec
+UPDATE invites SET use_count = use_count - 1 WHERE id = ? AND use_count > 0;
+
 -- name: ListGroupInvites :many
 SELECT i.id, i.max_uses, i.use_count, i.expires_at, i.revoked_at, i.created_at,
        u.display_name AS creator_name

@@ -1,0 +1,72 @@
+# GeekGameLibrary with its own small Ory Kratos (SQLite) for sign-in.
+#
+#   cp .env.example .env    # then fill in the required values
+#   docker compose up -d
+#   docker compose exec kratos sh /etc/config/kratos/user.sh create --admin
+#
+# Already running a central Kratos? Use docker-compose.central.yml instead.
+services:
+  ggl:
+    image: ghcr.io/gokhanofficial/geekgamelibrary:latest
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # Same origin: the app forwards /_auth/ to Kratos itself.
+      KRATOS_PUBLIC_URL: /_auth
+      KRATOS_INTERNAL_URL: http://kratos:4433
+      # These belong to Kratos only; keep them out of the app.
+      KRATOS_SECRET_COOKIE: ""
+      KRATOS_SECRET_CIPHER: ""
+    volumes:
+      - ggl-data:/data
+    networks: [default, auth]
+    depends_on:
+      kratos:
+        condition: service_healthy
+    # The port is published on loopback only: put a reverse proxy in front that
+    # terminates TLS, for example:
+    #   Caddy:   games.example.com { reverse_proxy 127.0.0.1:8080 }
+    #   nginx:   proxy_pass http://127.0.0.1:8080;  (forward Host and
+    #            X-Forwarded-For / X-Forwarded-Proto)
+    # Then set in .env:
+    #   GGL_BASE_URL=https://games.example.com
+    #   GGL_TRUSTED_PROXIES=<the proxy's address as the container sees it, for
+    #     example 172.16.0.0/12 for a proxy on the Docker bridge network, or the
+    #     bridge gateway when the proxy runs on the host>
+    # Without GGL_TRUSTED_PROXIES every visitor appears to come from the proxy,
+    # so the login rate limit is shared by everyone. Only list proxies that
+    # overwrite X-Forwarded-For. Sign-in needs HTTPS (or http://localhost).
+    ports:
+      - "127.0.0.1:8080:8080"
+
+  kratos:
+    image: oryd/kratos:v1.3.1
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/etc/config/kratos/start.sh"]
+    environment:
+      GGL_BASE_URL: ${GGL_BASE_URL:?set GGL_BASE_URL in .env}
+      SECRETS_COOKIE: ${KRATOS_SECRET_COOKIE:?generate one with openssl rand -hex 16}
+      SECRETS_CIPHER: ${KRATOS_SECRET_CIPHER:?generate one with openssl rand -hex 16}
+      DSN: sqlite:///var/lib/sqlite/db.sqlite?_fk=true&mode=rwc
+      SQA_OPT_OUT: "true" # no usage statistics to Ory
+    volumes:
+      - ./kratos:/etc/config/kratos:ro
+      - kratos-data:/var/lib/sqlite
+    # No ports: browsers reach the public API through the app, and the admin API
+    # (4434) listens on 127.0.0.1 inside this container only. Never publish it.
+    networks: [auth]
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:4433/health/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+      start_interval: 1s
+
+networks:
+  auth:
+    internal: true
+
+volumes:
+  ggl-data:
+  kratos-data:

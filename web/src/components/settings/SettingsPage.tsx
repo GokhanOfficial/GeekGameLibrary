@@ -13,11 +13,11 @@ import { errorText } from '@/lib/errors'
 import { cssVars } from '@/lib/members'
 import { usePreferences } from '@/lib/preferences'
 import { useTheme } from '@/lib/theme'
-import { PasswordSection, SessionsSection } from './SecuritySections'
+import { SecuritySections } from './SecuritySections'
 
 const HUES = [5, 40, 70, 110, 160, 200, 230, 255, 285, 300, 330, 350]
 
-/** `/settings`: profile, preferences, password and sessions. */
+/** `/settings`: profile, preferences and sign-in security. */
 export function SettingsPage() {
   const { t } = useTranslation()
   const user = useMe().data?.user
@@ -26,8 +26,7 @@ export function SettingsPage() {
     <Page title={t('settings.title')} lead={t('settings.lead')}>
       <ProfileSection user={user} />
       <PreferencesSection user={user} />
-      {user.hasPassword !== false && <PasswordSection />}
-      <SessionsSection />
+      <SecuritySections />
     </Page>
   )
 }

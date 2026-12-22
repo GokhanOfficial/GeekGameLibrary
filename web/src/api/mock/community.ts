@@ -19,7 +19,6 @@ import type {
   InviteKindFilter,
   InviteStatus,
   LinkStart,
-  SessionInfo,
   Store,
   StoreAccount,
   User,
@@ -47,7 +46,6 @@ type Deps = {
   groups: MockGroup[]
   accounts: StoreAccount[]
   flag: string
-  setSession: (signedIn: boolean) => void
   /** Starts the fake "syncing" phase of an account. */
   simulateSync: (account: StoreAccount) => void
   nextAccountId: () => number
@@ -98,7 +96,7 @@ function durationMinutes(value: string): number | null {
 }
 
 export function communityRoutes(deps: Deps): Route[] {
-  const { me, groups, accounts, flag, setSession } = deps
+  const { me, groups, accounts, flag } = deps
   const now0 = Date.now()
   let inviteSeq = 10
 
@@ -382,63 +380,6 @@ export function communityRoutes(deps: Deps): Route[] {
     ],
   ]
 
-  // ---------- sessions and password ----------
-  const sessions: SessionInfo[] = [
-    {
-      id: 1,
-      createdAt: iso(now0 - 2 * HOUR),
-      lastSeenAt: iso(now0 - 60_000),
-      expiresAt: iso(now0 + 29 * DAY),
-      userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36',
-      current: true,
-    },
-    {
-      id: 2,
-      createdAt: iso(now0 - 6 * DAY),
-      lastSeenAt: iso(now0 - 5 * HOUR),
-      expiresAt: iso(now0 + 24 * DAY),
-      userAgent: 'Mozilla/5.0 (Android 15; Mobile; rv:132.0) Gecko/132.0 Firefox/132.0',
-      current: false,
-    },
-    {
-      id: 3,
-      createdAt: iso(now0 - 20 * DAY),
-      lastSeenAt: iso(now0 - 3 * DAY),
-      expiresAt: iso(now0 + 10 * DAY),
-      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
-      current: false,
-    },
-  ]
-  const sessionRoutes: Route[] = [
-    ['GET', /^\/auth\/sessions$/, () => ({ json: { sessions } })],
-    [
-      'DELETE',
-      /^\/auth\/sessions\/(\d+)$/,
-      ({ params }) => {
-        const idx = sessions.findIndex((s) => s.id === Number(params[0]))
-        if (idx >= 0) {
-          const [removed] = sessions.splice(idx, 1)
-          if (removed?.current) setSession(false)
-        }
-        return noContent()
-      },
-    ],
-    [
-      'POST',
-      /^\/auth\/password$/,
-      ({ body }) => {
-        const next = String(body.newPassword ?? '')
-        if (body.currentPassword === 'wrong') {
-          return fail(400, 'current_password_invalid', 'The current password is incorrect.')
-        }
-        if (next.length < 10) return fail(400, 'password_too_short', 'Password must be at least 10 characters.')
-        // Other sessions are revoked on a password change.
-        for (let i = sessions.length - 1; i >= 0; i--) if (!sessions[i]?.current) sessions.splice(i, 1)
-        return noContent()
-      },
-    ],
-  ]
-
   // ---------- admin ----------
   const roles = new Map<number, 'admin' | 'user'>(MOCK_MEMBERS.map((m) => [m.id, m.id === ME_ID ? 'admin' : 'user']))
   const disabled = new Set<number>([6])
@@ -475,14 +416,11 @@ export function communityRoutes(deps: Deps): Route[] {
         const id = Number(params[0])
         const target = adminUsers().find((u) => u.id === id)
         if (!target) return fail(404, 'not_found', 'The requested resource was not found.')
-        const losesAdmin =
-          (body.role === 'user' && target.role === 'admin') || (body.disabled === true && target.role === 'admin' && !target.disabled)
+        const losesAdmin = body.disabled === true && target.role === 'admin' && !target.disabled
         if (body.disabled === true && id === ME_ID) return fail(409, 'cannot_disable_self', 'You cannot disable your own account.')
         if (losesAdmin && enabledAdmins().length <= 1 && enabledAdmins()[0]?.id === id) {
           return fail(409, 'last_admin', 'This is the last enabled administrator.')
         }
-        if (body.role === 'admin' || body.role === 'user') roles.set(id, body.role)
-        else if (body.role !== undefined) return fail(400, 'role_invalid', 'Unknown role.')
         if (typeof body.disabled === 'boolean') {
           if (body.disabled) disabled.add(id)
           else disabled.delete(id)
@@ -745,7 +683,7 @@ export function communityRoutes(deps: Deps): Route[] {
     ],
   ]
 
-  return [...groupRoutes, ...sessionRoutes, ...adminRoutes, ...linkRoutes]
+  return [...groupRoutes, ...adminRoutes, ...linkRoutes]
 }
 
 export { STEAM_PENDING_KEY }

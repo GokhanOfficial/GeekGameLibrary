@@ -15,18 +15,23 @@ GeekGameLibrary is designed to run as a single self-hosted Docker container behi
 
 ## Docker Compose deployment
 
-1. Copy the example compose file and environment file:
+This runs two containers: the app, and a small [Ory Kratos](https://www.ory.sh/kratos/) that keeps the accounts in its own SQLite file. To use a Kratos you already run, see [Central Kratos](#central-kratos).
+
+1. Get the repository (the Kratos container mounts its `kratos/` directory) and create `.env`:
 
    ```sh
-   cp compose.example.yml compose.yml
+   git clone https://github.com/GokhanOfficial/GeekGameLibrary.git
+   cd GeekGameLibrary
    cp .env.example .env
+   chmod 600 .env
    ```
 
-2. Generate the required master key (and optionally a first-run setup token):
+2. Generate the required secrets:
 
    ```sh
    openssl rand -base64 32   # GGL_MASTER_KEY
-   openssl rand -base64 24   # GGL_SETUP_TOKEN (optional, recommended)
+   openssl rand -hex 16      # KRATOS_SECRET_COOKIE
+   openssl rand -hex 16      # KRATOS_SECRET_CIPHER
    ```
 
 3. Edit `.env` for your domain (`games.example.com` below):
@@ -34,40 +39,31 @@ GeekGameLibrary is designed to run as a single self-hosted Docker container behi
    ```env
    GGL_MASTER_KEY=<output of openssl rand -base64 32>
    GGL_BASE_URL=https://games.example.com
-   GGL_DATA_DIR=/data
-   GGL_LISTEN=:8080
    GGL_TRUSTED_PROXIES=172.16.0.0/12
-   GGL_SETUP_TOKEN=<output of openssl rand -base64 24>
+   KRATOS_SECRET_COOKIE=<output of openssl rand -hex 16>
+   KRATOS_SECRET_CIPHER=<another output of openssl rand -hex 16>
    GGL_STEAM_API_KEY=<your Steam Web API key>
-   GGL_LOG_FORMAT=text
    ```
 
-4. Pin a release image tag in `compose.yml` (recommended over `:edge` for production):
+   Choose `GGL_BASE_URL` with care: passkeys are bound to its host name and stop working when it changes.
 
-   ```yaml
-   services:
-     ggl:
-       image: ghcr.io/gokhanofficial/geekgamelibrary:0.1
-       restart: unless-stopped
-       env_file: .env
-       volumes:
-         - ggl-data:/data
-       ports:
-         - "127.0.0.1:8080:8080"
-
-   volumes:
-     ggl-data:
-   ```
-
-   Published tags on GHCR follow `.github/workflows/publish.yml`: semver (`0.1.0`, `0.1`), commit SHA, and `edge` (from `main`).
-
-5. Configure your reverse proxy (see [Reverse proxy examples](#reverse-proxy-examples)) and start the stack:
+4. Configure your reverse proxy (see [Reverse proxy examples](#reverse-proxy-examples)) and start the stack. The proxy only needs to reach the app, which forwards `/_auth/` to Kratos itself:
 
    ```sh
    docker compose up -d
    ```
 
-6. Open `https://games.example.com` to complete first-run setup and create the initial admin account. Once the admin account exists, you may remove `GGL_SETUP_TOKEN` from `.env` if you wish; setup is permanently closed after the first user is created.
+5. Create the first administrator. The command asks for an email, a username and a password:
+
+   ```sh
+   docker compose exec kratos sh /etc/config/kratos/user.sh create --admin
+   ```
+
+6. Open `https://games.example.com` and sign in.
+
+Published image tags on GHCR follow `.github/workflows/publish.yml`: `latest` and `edge` (from `main`), semver for releases, and commit SHA. Pin one in `docker-compose.yml` if you want to choose when to upgrade.
+
+> **Never publish port `4434`.** The Kratos admin API has no authentication. It listens on `127.0.0.1` inside the Kratos container only, and `docker-compose.yml` publishes no Kratos port at all.
 
 > **Bind mounts and permissions:** The container runs as distroless `nonroot` (UID/GID `65532`). If you use a host bind mount instead of a named Docker volume, ensure the host directory is writable by `65532:65532`.
 
@@ -78,14 +74,19 @@ Configuration follows strict precedence: **environment variable > YAML config fi
 | Variable | Default | Required | YAML key | Description |
 |---|---|---|---|---|
 | `GGL_MASTER_KEY` | *(none)* | **Yes** | *(env only)* | 32 random bytes, standard base64 (`openssl rand -base64 32`). Server refuses to start without a valid key. |
-| `GGL_BASE_URL` | *(empty)* | Recommended | `base_url` | Public absolute `http://` or `https://` URL (e.g. `https://games.example.com`). Required for Steam OpenID linking, full invite URLs, `Secure`/`__Host-` cookies, HSTS, and trusted cross-origin checks. |
+| `GGL_BASE_URL` | *(empty)* | Bundled Kratos | `base_url` | Public absolute `http://` or `https://` URL (e.g. `https://games.example.com`). Required for the bundled Kratos, Steam OpenID linking, full invite URLs, HSTS, and trusted cross-origin checks. |
 | `GGL_DATA_DIR` | `/data` | No | `data_dir` | Directory containing the SQLite database (`ggl.db`). Keep `/data` inside the container. |
 | `GGL_LISTEN` | `:8080` | No | `listen` | TCP address the HTTP server binds to. |
 | `GGL_LOG_FORMAT` | `text` | No | `log_format` | Structured log output format: `text` or `json`. |
 | `GGL_CONFIG` | *(empty)* | No | *(env only)* | Path to an optional YAML configuration file (e.g. `/data/config.yaml`). Unknown YAML keys cause startup to fail. |
 | `GGL_TRUSTED_PROXIES` | *(empty)* | Behind a proxy | `trusted_proxies` | Comma-separated IP addresses or CIDRs of reverse proxies allowed to supply the client IP via `X-Forwarded-For`. |
 | `GGL_TRUST_CF_CONNECTING_IP` | `false` | No | `trust_cf_connecting_ip` | When `true`, honor `CF-Connecting-IP` from peers in `GGL_TRUSTED_PROXIES`. Enable **only** behind Cloudflare or a proxy that overwrites this header. |
-| `GGL_SETUP_TOKEN` | *(empty)* | No | *(env only)* | Optional secret required on `POST /api/v1/setup` to prevent strangers from claiming a fresh public instance. Generate with `openssl rand -base64 24`. |
+| `KRATOS_PUBLIC_URL` | *(none)* | **Yes** | `kratos_public_url` | Where browsers reach the Kratos public API: a URL (`https://id.example.com`) for a central Kratos, or a path (`/_auth`) that the app proxies. `docker-compose.yml` sets it. |
+| `KRATOS_INTERNAL_URL` | *(none)* | **Yes** | `kratos_internal_url` | Where the app reaches the same API, for example `http://kratos:4433`. `docker-compose.yml` sets it. |
+| `PORTAL_SETTINGS_URL` | *(empty)* | No | `portal_settings_url` | Account page of a central sign-in service. When set, the app links there instead of showing its own security settings. |
+| `ADMIN_ROLE_NAME` | `admin` | No | `admin_role_name` | Value of `metadata_public.role` that makes an identity an administrator. |
+| `ADMIN_EMAILS` | *(empty)* | No | `admin_emails` | Comma-separated addresses that are administrators too, once Kratos has verified them. |
+| `KRATOS_SECRET_COOKIE`, `KRATOS_SECRET_CIPHER` | *(none)* | Bundled Kratos | *(env only)* | 32 characters each (`openssl rand -hex 16`). Used by the Kratos container only. |
 | `GGL_STEAM_API_KEY` | *(empty)* | No | *(env only)* | Instance-wide Steam Web API key used to sync public Steam libraries. Without it, Steam accounts can only sync with a per-account key. |
 | `GGL_SYNC_INTERVAL` | `12h` | No | `sync_interval` | Automatic sync period per store account (Go duration, `15m` to `720h`). Leave unset in env/file if you want to edit it live in **Admin → Settings**. |
 | `GGL_IGDB_CLIENT_ID` | *(empty)* | No | *(env only)* | Twitch application client ID for IGDB. Enables IGDB matching and metadata; without it, matching uses titles only. |
@@ -94,7 +95,77 @@ Configuration follows strict precedence: **environment variable > YAML config fi
 | `GGL_GIVEAWAY_SOURCES` | `itad,epic,amazon_luna` | No | `giveaway_sources` | Comma-separated giveaway sources. Unknown IDs prevent startup. |
 | `GGL_ITAD_API_KEY` | *(empty)* | No | *(env only)* | Optional IsThereAnyDeal API key for giveaways. The admin settings API reports only whether it is set. |
 
+## Accounts and sign-in
+
+### Managing accounts of the bundled Kratos
+
+`kratos/user.sh` runs inside the Kratos container, because the admin API is reachable only there:
+
+```sh
+docker compose exec kratos sh /etc/config/kratos/user.sh create            # a regular account
+docker compose exec kratos sh /etc/config/kratos/user.sh create --admin    # an administrator
+docker compose exec kratos sh /etc/config/kratos/user.sh password alice    # new password, signs out every device
+docker compose exec kratos sh /etc/config/kratos/user.sh reset-2fa alice   # lost authenticator and recovery codes
+docker compose exec kratos kratos list identities -e http://127.0.0.1:4434
+docker compose exec kratos kratos delete identity <identity-id> -e http://127.0.0.1:4434
+```
+
+Everyone else normally joins through an invite link. The bundled Kratos sends no email, so a forgotten password is reset with the command above.
+
+### Administrators
+
+An identity is an administrator when its `metadata_public.role` equals `ADMIN_ROLE_NAME` (`admin` by default), or when one of its **verified** email addresses is in `ADMIN_EMAILS`. Nobody else is, whatever the database says, and the admin panel cannot change it. With the bundled Kratos, promote an existing person created with `user.sh` through `ADMIN_EMAILS`; addresses typed in at sign-up are not verified and do not count.
+
+### Central Kratos
+
+`docker-compose.central.yml` runs only the app. Set in `.env`:
+
+```env
+KRATOS_PUBLIC_URL=https://id.example.com
+KRATOS_INTERNAL_URL=http://ory-kratos:4433
+KRATOS_NETWORK=kratos          # Docker network the central Kratos is attached to
+ADMIN_ROLE_NAME=admin
+# PORTAL_SETTINGS_URL=https://auth.example.com/settings
+```
+
+The central Kratos must allow the app to use it from the browser:
+
+- `session.cookie.domain` and `cookies.domain` cover both hosts (`example.com` for `id.example.com` and `games.example.com`).
+- `serve.public.cors` allows the app's origin with credentials, the methods `GET`, `POST` and `DELETE`, and the header `Content-Type`.
+- `selfservice.methods.passkey.config.rp.id` is the shared parent domain, and `rp.origins` lists the app's origin.
+- `session.whoami.required_aal: highest_available`, if people who set up two-step verification must always use it.
+- It limits login attempts itself: the browser reaches it directly, so the app's login rate limit does not apply.
+
+Accounts are created and disabled there. Invite links can then only add existing people to groups. Anyone who can sign in to the central Kratos gets an account here on their first visit.
+
+### Moving to Ory Kratos
+
+Versions up to 0.1 kept passwords and sessions themselves, or used OIDC. The upgrade changes how people sign in and keeps every library, group, store account and setting.
+
+1. **Back up `/data/ggl.db`.** The upgrade removes the old password hashes and sessions; going back needs this backup.
+2. Set the Kratos variables, and remove `GGL_SETUP_TOKEN` and every `GGL_OIDC_*` variable. The server warns at startup about leftovers.
+3. Upgrade the image. Everyone has to sign in again.
+
+On their first sign-in, people get their existing account when one of these matches, in this order:
+
+- `metadata_public.legacy_casdoor_id` of the identity equals the subject of their former OIDC sign-in;
+- a verified email of the identity equals the email of their former OIDC sign-in, ignoring case.
+
+If several accounts match, signing in is refused until you decide. Accounts that had only a local password match nothing, and must be linked **before their first sign-in**. Create the identity, look up its id, and link it:
+
+```sh
+docker compose exec kratos sh /etc/config/kratos/user.sh create
+docker compose exec kratos kratos list identities -e http://127.0.0.1:4434
+docker compose exec ggl /ggl link-user <username> <identity-id>
+```
+
+Someone who signed in too early has a second, empty account under a similar name. Delete that one in the admin panel, then run `link-user`.
+
 ## Secrets handling
+
+### Kratos secrets
+
+`KRATOS_SECRET_COOKIE` and `KRATOS_SECRET_CIPHER` protect sign-in cookies and the secrets Kratos encrypts in its database. Back them up with the master key. Changing the cookie secret signs everyone out.
 
 ### Master key (`GGL_MASTER_KEY`)
 
@@ -117,12 +188,10 @@ Always run GeekGameLibrary behind HTTPS in production and set `GGL_BASE_URL=http
 
 When `GGL_BASE_URL` uses `https://`:
 
-- Session and CSRF cookies are marked `Secure` and prefixed with `__Host-` (`__Host-ggl_session` and `__Host-ggl_csrf`), preventing cookies from being set over plain HTTP or planted from a sibling subdomain.
+- Sign-in works: Kratos marks its cookies `Secure`, and browsers allow passkeys only over HTTPS. `http://localhost` is the one exception.
 - Responses include `Strict-Transport-Security: max-age=31536000`.
 - Cross-origin protection trusts the exact origin from `GGL_BASE_URL`.
 - Steam OpenID 2.0 linking works (Steam linking is disabled if `GGL_BASE_URL` is empty).
-
-If an instance switches from `http://` to `https://` later, existing plain-HTTP sessions end and users simply sign in again.
 
 ## Reverse proxies and client IP headers
 
@@ -253,7 +322,7 @@ Using `X-Forwarded-For $remote_addr` overwrites any client-spoofed header when n
 
 ## Data volume and backups
 
-All persistent state lives in `/data/ggl.db`. GeekGameLibrary opens SQLite in **WAL mode** (`journal_mode=WAL`), which creates sibling `ggl.db-wal` and `ggl.db-shm` files while running.
+The app's state lives in `/data/ggl.db` (volume `ggl-data`), and the accounts of the bundled Kratos in `/var/lib/sqlite/db.sqlite` (volume `kratos-data`). Back up both: users are tied to their Kratos identity ids. GeekGameLibrary opens SQLite in **WAL mode** (`journal_mode=WAL`), which creates sibling `ggl.db-wal` and `ggl.db-shm` files while running.
 
 **Do not copy `ggl.db` directly while the container is running** — doing so without the matching WAL state can produce a corrupt backup. Use one of these two safe methods:
 
@@ -278,14 +347,17 @@ umask 077
 sqlite3 /path/to/ggl-data/ggl.db ".backup '/path/to/backups/ggl-$(date -u +%Y%m%dT%H%M%SZ).db'"
 ```
 
+The Kratos database is backed up the same way. For a cold backup, stop `kratos` too and copy the `kratos-data` volume.
+
 Always store a separate encrypted backup of `GGL_MASTER_KEY` — a database backup alone cannot decrypt stored store tokens without the key.
 
 ## Upgrading
 
 1. Back up `/data/ggl.db` (see [Data volume and backups](#data-volume-and-backups)).
-2. Update the image tag in `compose.yml` if pinned, then pull and recreate the container:
+2. Update the files and, if pinned, the image tag, then pull and recreate the containers. Coming from 0.1, read [Moving to Ory Kratos](#moving-to-ory-kratos) first.
 
    ```sh
+   git pull
    docker compose pull
    docker compose up -d
    ```
@@ -354,7 +426,7 @@ Each operator is responsible for following the terms for personal use and reques
 GeekGameLibrary is lightweight and built to run comfortably on a small shared VPS or Raspberry Pi:
 
 - **Idle memory:** Typically a few tens of megabytes for the static Go binary and SQLite page cache.
-- **Password hashing:** Login and sign-up use argon2id (`m=19 MiB`, `t=2`, `p=1`), capped at 2 concurrent hashes (`~38 MiB` peak) so a login burst cannot exhaust RAM. Requests that wait more than 3 seconds for a slot receive `503 server_busy`.
+- **Bundled Kratos:** One more small process with its own SQLite file. Each password check uses 64 MB for a moment (argon2id).
 - **Background sync:** Bounded to at most 3 concurrent store account syncs globally and 1 active run per account.
 - **Image proxy:** Streams artwork directly without writing to disk, capped at 15 MiB per image, 30-second upstream timeout, and 16 concurrent upstream fetches. Responses carry `Cache-Control: public, max-age=2592000, immutable` so browsers and CDNs cache artwork efficiently.
 - **Disk usage:** Only SQLite metadata is stored (no cached images); a few thousand games across a group of friends typically take a few megabytes on disk.

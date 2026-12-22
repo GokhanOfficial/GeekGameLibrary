@@ -63,6 +63,6 @@ func notFound(w http.ResponseWriter) {
 }
 
 func internalError(w http.ResponseWriter, r *http.Request, log *slog.Logger, err error) {
-	log.ErrorContext(r.Context(), "request failed", "path", r.URL.Path, "err", err)
+	log.ErrorContext(r.Context(), "request failed", "path", logPath(r), "err", err)
 	WriteError(w, http.StatusInternalServerError, "internal", "Internal server error.")
 }

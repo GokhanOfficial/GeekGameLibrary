@@ -4,8 +4,9 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { translationsReady } from './i18n'
 import './index.css'
-import { setCsrfRefresher, setUnauthorizedHandler } from '@/api/client'
-import { meQuery, replaceSession } from '@/api/queries'
+import { setCsrfRefresher, setSessionHandler } from '@/api/client'
+import { keys, meQuery } from '@/api/queries'
+import { sessionState, setSessionState } from '@/lib/session-state'
 import { initTheme } from '@/lib/theme'
 import { createAppRouter } from '@/router'
 
@@ -22,10 +23,14 @@ async function boot() {
   })
   const router = createAppRouter(queryClient)
 
-  // Any 401 outside the session probe means the session ended.
-  setUnauthorizedHandler(() => {
-    replaceSession(queryClient, null)
-    if (!window.location.pathname.startsWith('/login')) void router.navigate({ to: '/login' })
+  // Losing the session or the server never leaves the page; the shell shows a
+  // banner instead. A public answer does not prove the session is back, so
+  // "ended" is only cleared by /auth/me (see meQuery).
+  setSessionHandler((next) => {
+    if (next === 'ended' && !queryClient.getQueryData(keys.me)) return
+    if (next === 'ok' && sessionState() === 'ended') return
+    if (next === 'unreachable' && sessionState() === 'ended') return
+    setSessionState(next)
   })
 
   // The CSRF token lives in memory, so a missing or rejected one is re-read here.

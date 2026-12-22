@@ -13,9 +13,9 @@ import (
 	"time"
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/auth"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/config"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/groups"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/invites"
-	"github.com/GokhanOfficial/GeekGameLibrary/internal/oidc"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/settings"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/users"
 )
@@ -30,7 +30,9 @@ type Deps struct {
 	Auth     *auth.Service
 	Sessions *auth.Sessions
 	ClientIP *auth.ClientIP
-	OIDC     *oidc.Service // optional; nil when OIDC is disabled
+	Kratos   config.KratosConfig
+	// LoginLimiter budgets failed sign-ins that pass through the Kratos proxy.
+	LoginLimiter *auth.LoginLimiter
 
 	Groups   *groups.Service
 	Invites  *invites.Service
@@ -50,7 +52,7 @@ func NewHandler(d Deps) http.Handler {
 	// API routes get session loading, CSRF and origin checks, and no-store.
 	api := http.NewServeMux()
 	api.HandleFunc("/api/v1/", apiNotFound)
-	authH := &authAPI{svc: d.Auth, sessions: d.Sessions, clientIP: d.ClientIP, oidc: d.OIDC, secure: hsts, log: d.Log}
+	authH := &authAPI{svc: d.Auth, sessions: d.Sessions, clientIP: d.ClientIP, config: authConfig(d), log: d.Log}
 	authH.register(api)
 	(&groupsAPI{groups: d.Groups, invites: d.Invites, log: d.Log}).register(api)
 	(&invitesAPI{svc: d.Invites, auth: authH, log: d.Log}).register(api)
@@ -61,13 +63,33 @@ func NewHandler(d Deps) http.Handler {
 	mux.HandleFunc("GET /healthz", healthz(d.DB))
 	mux.Handle("/api/v1/", noStore(d.Sessions.Middleware(api)))
 	mux.Handle("/img/", imagesHandler(d.Store))
+	if prefix := d.Kratos.ProxyPath(); prefix != "" {
+		mux.Handle(prefix+"/", noStore(d.Sessions.CrossOrigin(newKratosProxy(d, prefix))))
+	}
 	mux.Handle("/", spaHandler(d.Dist))
 
 	var h http.Handler = mux
-	h = securityHeaders(hsts, h)
+	h = securityHeaders(hsts, contentSecurityPolicy(kratosOrigin(d.Kratos)), h)
 	h = logRequests(d.Log, h)
 	h = recoverPanics(d.Log, h)
 	return h
+}
+
+func authConfig(d Deps) authConfigJSON {
+	c := authConfigJSON{KratosPublicURL: d.Kratos.PublicURL, InviteSignup: d.Invites.SignupAllowed()}
+	if d.Kratos.PortalSettingsURL != "" {
+		c.PortalSettingsURL = &d.Kratos.PortalSettingsURL
+	}
+	return c
+}
+
+// kratosOrigin is the origin of a central Kratos, or "" for the proxied one.
+func kratosOrigin(k config.KratosConfig) string {
+	u, err := url.Parse(k.PublicURL)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
 }
 
 // NewServer returns an http.Server with conservative timeouts.

@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,10 +40,6 @@ const (
 	// overwrites the header itself): any other proxy passes a client-supplied
 	// value through, which lets an attacker pick their rate-limit identity.
 	EnvTrustCFConnectingIP = "GGL_TRUST_CF_CONNECTING_IP"
-	// EnvSetupToken, when set, is required by the first-run setup request
-	// (secret: env only), so a freshly exposed instance cannot be claimed by a
-	// stranger.
-	EnvSetupToken = "GGL_SETUP_TOKEN" //nolint:gosec // G101: variable name, not a credential
 	// EnvSteamAPIKey is the instance-wide Steam Web API key (secret: env only).
 	EnvSteamAPIKey = "GGL_STEAM_API_KEY" //nolint:gosec // G101: variable name, not a credential
 	// EnvIGDBClientID and EnvIGDBClientSecret are the Twitch application
@@ -58,15 +55,20 @@ const (
 	EnvGiveawaySources = "GGL_GIVEAWAY_SOURCES"
 	// EnvSyncInterval is how often each store account syncs, e.g. "12h".
 	EnvSyncInterval = "GGL_SYNC_INTERVAL"
-	// OIDC configuration. Setting any of Issuer, ClientID or ClientSecret
-	// enables OIDC; all three plus GGL_BASE_URL are then required.
-	EnvOIDCIssuer            = "GGL_OIDC_ISSUER"
-	EnvOIDCClientID          = "GGL_OIDC_CLIENT_ID"
-	EnvOIDCClientSecret      = "GGL_OIDC_CLIENT_SECRET" //nolint:gosec // G101: variable name, not a credential
-	EnvOIDCProviderName      = "GGL_OIDC_PROVIDER_NAME"
-	EnvOIDCScopes            = "GGL_OIDC_SCOPES"
-	EnvOIDCAutoRegister      = "GGL_OIDC_AUTO_REGISTER"
-	EnvOIDCDisableLocalLogin = "GGL_OIDC_DISABLE_LOCAL_LOGIN"
+	// EnvKratosPublicURL is where the browser reaches the Ory Kratos public
+	// API: an absolute URL for a central server, or a path on this origin such
+	// as /_auth, which this server then proxies to EnvKratosInternalURL.
+	EnvKratosPublicURL = "KRATOS_PUBLIC_URL"
+	// EnvKratosInternalURL is where this server reaches the same API.
+	EnvKratosInternalURL = "KRATOS_INTERNAL_URL"
+	// EnvPortalSettingsURL optionally links to a central account page. Without
+	// it the app renders the Kratos settings flow itself.
+	EnvPortalSettingsURL = "PORTAL_SETTINGS_URL"
+	// EnvAdminRoleName is the metadata_public.role value that grants admin.
+	EnvAdminRoleName = "ADMIN_ROLE_NAME"
+	// EnvAdminEmails is a comma-separated fallback list of admins, matched
+	// against verified addresses only.
+	EnvAdminEmails = "ADMIN_EMAILS"
 )
 
 // Setting identifiers, shared by the YAML file keys and Source lookups.
@@ -83,13 +85,12 @@ const (
 	SettingGiveawaySources     = "giveaway_sources"
 	// SettingSyncInterval is the per-account sync period.
 	SettingSyncInterval = "sync_interval"
-	// OIDC settings. ClientSecret is environment-only and has no file key.
-	SettingOIDCIssuer            = "oidc_issuer"
-	SettingOIDCClientID          = "oidc_client_id"
-	SettingOIDCProviderName      = "oidc_provider_name"
-	SettingOIDCScopes            = "oidc_scopes"
-	SettingOIDCAutoRegister      = "oidc_auto_register"
-	SettingOIDCDisableLocalLogin = "oidc_disable_local_login"
+	// Ory Kratos settings.
+	SettingKratosPublicURL   = "kratos_public_url"
+	SettingKratosInternalURL = "kratos_internal_url"
+	SettingPortalSettingsURL = "portal_settings_url"
+	SettingAdminRoleName     = "admin_role_name"
+	SettingAdminEmails       = "admin_emails"
 )
 
 // Sync interval bounds. The default matches decision D14. internal/settings
@@ -106,6 +107,9 @@ const MasterKeyLen = 32
 
 const DefaultGiveawaySources = "itad,epic,amazon_luna"
 
+// DefaultAdminRoleName is the metadata_public.role value that grants admin.
+const DefaultAdminRoleName = "admin"
+
 // Source says where a configuration value came from.
 type Source string
 
@@ -116,16 +120,22 @@ const (
 	SourceEnv     Source = "env"
 )
 
-// OIDCConfig configures optional OpenID Connect authentication.
-type OIDCConfig struct {
-	Enabled           bool
-	Issuer            string
-	ClientID          string
-	ClientSecret      string // secret; never printed or logged
-	ProviderName      string
-	Scopes            []string
-	AutoRegister      bool
-	DisableLocalLogin bool
+// KratosConfig says how to reach Ory Kratos and who is an admin.
+type KratosConfig struct {
+	PublicURL         string // absolute URL, or a path on this origin
+	InternalURL       string
+	PortalSettingsURL string // empty: use the in-app settings
+	AdminRoleName     string
+	AdminEmails       []string
+}
+
+// ProxyPath returns the path under which this server proxies Kratos, or ""
+// when the browser talks to a central Kratos directly.
+func (k KratosConfig) ProxyPath() string {
+	if strings.HasPrefix(k.PublicURL, "/") {
+		return k.PublicURL
+	}
+	return ""
 }
 
 // Config is the validated process configuration.
@@ -146,10 +156,6 @@ type Config struct {
 	// TrustCFConnectingIP makes the trusted proxies' CF-Connecting-IP header
 	// authoritative for the client address. Off by default.
 	TrustCFConnectingIP bool
-	// SetupToken, when non-empty, must accompany the first-run setup request.
-	// It is a secret and is never printed or logged.
-	SetupToken string
-
 	// SteamAPIKey is the instance-wide Steam Web API key. It is a secret and
 	// is never printed or logged. Empty means only accounts with their own
 	// key can sync.
@@ -167,16 +173,14 @@ type Config struct {
 	GiveawaySources []string
 	// SyncInterval is the period between automatic syncs of one account.
 	SyncInterval time.Duration
-	// OIDC holds optional OpenID Connect settings.
-	OIDC OIDCConfig
+	// Kratos holds the Ory Kratos settings.
+	Kratos KratosConfig
 
-	giveawaySourcesRaw  string
-	trustedProxiesRaw   string
-	trustCFRaw          string
-	syncIntervalRaw     string
-	oidcScopesRaw       string
-	oidcAutoRegisterRaw string
-	oidcDisableLocalRaw string
+	giveawaySourcesRaw string
+	trustedProxiesRaw  string
+	trustCFRaw         string
+	syncIntervalRaw    string
+	adminEmailsRaw     string
 
 	sources map[string]Source
 }
@@ -205,6 +209,9 @@ type Options struct {
 	// RequireMasterKey makes a missing or malformed master key an error.
 	// Subcommands that never touch secrets (healthcheck) turn it off.
 	RequireMasterKey bool
+	// RequireKratos makes missing Kratos URLs an error: the server has no other
+	// way to sign anyone in.
+	RequireKratos bool
 }
 
 // fileConfig is the on-disk YAML shape. Secrets are deliberately absent: they
@@ -220,12 +227,11 @@ type fileConfig struct {
 	TrustCFConnectingIP *string `yaml:"trust_cf_connecting_ip"`
 	GiveawaySources     *string `yaml:"giveaway_sources"`
 	SyncInterval        *string `yaml:"sync_interval"`
-	OIDCIssuer          *string `yaml:"oidc_issuer"`
-	OIDCClientID        *string `yaml:"oidc_client_id"`
-	OIDCProviderName    *string `yaml:"oidc_provider_name"`
-	OIDCScopes          *string `yaml:"oidc_scopes"`
-	OIDCAutoRegister    *string `yaml:"oidc_auto_register"`
-	OIDCDisableLocal    *string `yaml:"oidc_disable_local_login"`
+	KratosPublicURL     *string `yaml:"kratos_public_url"`
+	KratosInternalURL   *string `yaml:"kratos_internal_url"`
+	PortalSettingsURL   *string `yaml:"portal_settings_url"`
+	AdminRoleName       *string `yaml:"admin_role_name"`
+	AdminEmails         *string `yaml:"admin_emails"`
 }
 
 // Load builds the configuration. getenv is os.Getenv in production. An empty
@@ -237,6 +243,7 @@ func Load(getenv func(string) string, opts Options) (Config, error) {
 		Listen:             ":8080",
 		LogFormat:          "text",
 		giveawaySourcesRaw: DefaultGiveawaySources,
+		Kratos:             KratosConfig{AdminRoleName: DefaultAdminRoleName},
 		sources:            map[string]Source{},
 	}
 
@@ -260,14 +267,11 @@ func Load(getenv func(string) string, opts Options) (Config, error) {
 	apply(EnvGiveawaySources, SettingGiveawaySources, &cfg.giveawaySourcesRaw)
 	apply(EnvSyncInterval, SettingSyncInterval, &cfg.syncIntervalRaw)
 	apply(EnvTrustCFConnectingIP, SettingTrustCFConnectingIP, &cfg.trustCFRaw)
-	apply(EnvOIDCIssuer, SettingOIDCIssuer, &cfg.OIDC.Issuer)
-	apply(EnvOIDCClientID, SettingOIDCClientID, &cfg.OIDC.ClientID)
-	apply(EnvOIDCProviderName, SettingOIDCProviderName, &cfg.OIDC.ProviderName)
-	apply(EnvOIDCScopes, SettingOIDCScopes, &cfg.oidcScopesRaw)
-	apply(EnvOIDCAutoRegister, SettingOIDCAutoRegister, &cfg.oidcAutoRegisterRaw)
-	apply(EnvOIDCDisableLocalLogin, SettingOIDCDisableLocalLogin, &cfg.oidcDisableLocalRaw)
-	cfg.OIDC.ClientSecret = strings.TrimSpace(getenv(EnvOIDCClientSecret))
-	cfg.SetupToken = strings.TrimSpace(getenv(EnvSetupToken))
+	apply(EnvKratosPublicURL, SettingKratosPublicURL, &cfg.Kratos.PublicURL)
+	apply(EnvKratosInternalURL, SettingKratosInternalURL, &cfg.Kratos.InternalURL)
+	apply(EnvPortalSettingsURL, SettingPortalSettingsURL, &cfg.Kratos.PortalSettingsURL)
+	apply(EnvAdminRoleName, SettingAdminRoleName, &cfg.Kratos.AdminRoleName)
+	apply(EnvAdminEmails, SettingAdminEmails, &cfg.adminEmailsRaw)
 	cfg.SteamAPIKey = strings.TrimSpace(getenv(EnvSteamAPIKey))
 	cfg.IGDBClientID = strings.TrimSpace(getenv(EnvIGDBClientID))
 	cfg.IGDBClientSecret = strings.TrimSpace(getenv(EnvIGDBClientSecret))
@@ -291,7 +295,7 @@ func Load(getenv func(string) string, opts Options) (Config, error) {
 	if cfg.GiveawaySources, err = parseGiveawaySources(cfg.giveawaySourcesRaw); err != nil {
 		return Config{}, err
 	}
-	if err := cfg.parseOIDC(); err != nil {
+	if err := cfg.parseKratos(opts.RequireKratos); err != nil {
 		return Config{}, err
 	}
 
@@ -332,12 +336,11 @@ func (c *Config) applyFile(path string) error {
 	set(SettingGiveawaySources, fc.GiveawaySources, &c.giveawaySourcesRaw)
 	set(SettingSyncInterval, fc.SyncInterval, &c.syncIntervalRaw)
 	set(SettingTrustCFConnectingIP, fc.TrustCFConnectingIP, &c.trustCFRaw)
-	set(SettingOIDCIssuer, fc.OIDCIssuer, &c.OIDC.Issuer)
-	set(SettingOIDCClientID, fc.OIDCClientID, &c.OIDC.ClientID)
-	set(SettingOIDCProviderName, fc.OIDCProviderName, &c.OIDC.ProviderName)
-	set(SettingOIDCScopes, fc.OIDCScopes, &c.oidcScopesRaw)
-	set(SettingOIDCAutoRegister, fc.OIDCAutoRegister, &c.oidcAutoRegisterRaw)
-	set(SettingOIDCDisableLocalLogin, fc.OIDCDisableLocal, &c.oidcDisableLocalRaw)
+	set(SettingKratosPublicURL, fc.KratosPublicURL, &c.Kratos.PublicURL)
+	set(SettingKratosInternalURL, fc.KratosInternalURL, &c.Kratos.InternalURL)
+	set(SettingPortalSettingsURL, fc.PortalSettingsURL, &c.Kratos.PortalSettingsURL)
+	set(SettingAdminRoleName, fc.AdminRoleName, &c.Kratos.AdminRoleName)
+	set(SettingAdminEmails, fc.AdminEmails, &c.adminEmailsRaw)
 	return nil
 }
 
@@ -348,8 +351,7 @@ func (c Config) validate() error {
 		return fmt.Errorf("%s must be \"text\" or \"json\", got %q", EnvLogFormat, c.LogFormat)
 	}
 	if c.BaseURL != "" {
-		u, err := url.Parse(c.BaseURL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		if !isHTTPURL(c.BaseURL) {
 			return fmt.Errorf("%s must be an absolute http(s) URL", EnvBaseURL)
 		}
 	}
@@ -439,72 +441,72 @@ func parseMasterKey(raw string) ([]byte, error) {
 	return key, nil
 }
 
-// parseOIDC validates and normalizes OIDC settings.
-func (c *Config) parseOIDC() error {
-	autoReg := true
-	if strings.TrimSpace(c.oidcAutoRegisterRaw) != "" {
-		b, err := parseBool(EnvOIDCAutoRegister, c.oidcAutoRegisterRaw)
-		if err != nil {
-			return err
-		}
-		autoReg = b
-	}
-	disableLocal, err := parseBool(EnvOIDCDisableLocalLogin, c.oidcDisableLocalRaw)
-	if err != nil {
-		return err
-	}
-	c.OIDC.AutoRegister = autoReg
-	c.OIDC.DisableLocalLogin = disableLocal
+// proxyPathPattern allows one or more plain path segments without a trailing slash.
+var proxyPathPattern = regexp.MustCompile(`^(/[A-Za-z0-9_-]+)+$`)
 
-	anySet := c.OIDC.Issuer != "" || c.OIDC.ClientID != "" || c.OIDC.ClientSecret != ""
-	if !anySet {
-		if c.OIDC.DisableLocalLogin {
-			return fmt.Errorf("%s cannot be true when OIDC is not configured", EnvOIDCDisableLocalLogin)
+// parseKratos validates and normalizes the Kratos settings.
+func (c *Config) parseKratos(required bool) error {
+	k := &c.Kratos
+	if required && (k.PublicURL == "" || k.InternalURL == "") {
+		return fmt.Errorf("%s and %s are required: sign-in is handled by Ory Kratos (see docs/deployment.md)", EnvKratosPublicURL, EnvKratosInternalURL)
+	}
+	if k.PublicURL != "" {
+		k.PublicURL = strings.TrimRight(k.PublicURL, "/")
+		if strings.HasPrefix(k.PublicURL, "/") {
+			first, _, _ := strings.Cut(k.PublicURL[1:], "/")
+			if !proxyPathPattern.MatchString(k.PublicURL) || slices.Contains([]string{"api", "img", "assets", "healthz"}, first) {
+				return fmt.Errorf("%s must be an absolute http(s) URL or a free path such as /_auth", EnvKratosPublicURL)
+			}
+		} else if !isHTTPURL(k.PublicURL) {
+			return fmt.Errorf("%s must be an absolute http(s) URL or a free path such as /_auth", EnvKratosPublicURL)
 		}
-		return nil
 	}
-	if c.OIDC.Issuer == "" || c.OIDC.ClientID == "" || c.OIDC.ClientSecret == "" {
-		return fmt.Errorf("OIDC requires %s, %s and %s to all be set", EnvOIDCIssuer, EnvOIDCClientID, EnvOIDCClientSecret)
+	if k.InternalURL != "" && !isHTTPURL(k.InternalURL) {
+		return fmt.Errorf("%s must be an absolute http(s) URL", EnvKratosInternalURL)
 	}
-	u, err := url.Parse(c.OIDC.Issuer)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return fmt.Errorf("%s must be an absolute http(s) URL", EnvOIDCIssuer)
+	if k.PortalSettingsURL != "" && !isHTTPURL(k.PortalSettingsURL) {
+		return fmt.Errorf("%s must be an absolute http(s) URL", EnvPortalSettingsURL)
 	}
-	if c.BaseURL == "" {
-		return fmt.Errorf("%s is required when OIDC is enabled", EnvBaseURL)
+	for entry := range strings.SplitSeq(c.adminEmailsRaw, ",") {
+		email := strings.ToLower(strings.TrimSpace(entry))
+		if email == "" {
+			continue
+		}
+		if !strings.Contains(email, "@") {
+			return fmt.Errorf("%s: %q is not an email address", EnvAdminEmails, email)
+		}
+		k.AdminEmails = append(k.AdminEmails, email)
 	}
-	c.OIDC.Enabled = true
-	if c.OIDC.ProviderName == "" {
-		c.OIDC.ProviderName = "SSO"
-	}
-	c.OIDC.Scopes = parseOIDCScopes(c.oidcScopesRaw)
 	return nil
 }
 
-func parseOIDCScopes(raw string) []string {
-	raw = strings.ReplaceAll(raw, ",", " ")
-	fields := strings.Fields(raw)
-	if len(fields) == 0 {
-		return []string{"openid", "profile", "email"}
-	}
-	seen := make(map[string]struct{}, len(fields)+1)
-	out := make([]string, 0, len(fields)+1)
-	for _, f := range fields {
-		if _, ok := seen[f]; !ok {
-			seen[f] = struct{}{}
-			out = append(out, f)
+func isHTTPURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+// removedEnv lists variables of the former local and OIDC sign-in.
+var removedEnv = []string{
+	"GGL_SETUP_TOKEN", "GGL_OIDC_ISSUER", "GGL_OIDC_CLIENT_ID", "GGL_OIDC_CLIENT_SECRET", "GGL_OIDC_PROVIDER_NAME",
+	"GGL_OIDC_SCOPES", "GGL_OIDC_AUTO_REGISTER", "GGL_OIDC_DISABLE_LOCAL_LOGIN",
+}
+
+// RemovedEnv returns the set variables that no longer do anything, for a
+// startup warning.
+func RemovedEnv(getenv func(string) string) []string {
+	var out []string
+	for _, name := range removedEnv {
+		if getenv(name) != "" {
+			out = append(out, name)
 		}
-	}
-	if _, ok := seen["openid"]; !ok {
-		out = append([]string{"openid"}, out...)
 	}
 	return out
 }
 
 // String redacts secrets so a Config is safe to print.
 func (c Config) String() string {
-	return fmt.Sprintf("Config{DataDir:%q Listen:%q BaseURL:%q LogFormat:%q TrustedProxies:%v OIDCEnabled:%t MasterKey:[redacted]}",
-		c.DataDir, c.Listen, c.BaseURL, c.LogFormat, c.TrustedProxies, c.OIDC.Enabled)
+	return fmt.Sprintf("Config{DataDir:%q Listen:%q BaseURL:%q LogFormat:%q TrustedProxies:%v KratosPublicURL:%q MasterKey:[redacted]}",
+		c.DataDir, c.Listen, c.BaseURL, c.LogFormat, c.TrustedProxies, c.Kratos.PublicURL)
 }
 
 // EnabledGiveawaySources omits ITAD when an operator key is unavailable.

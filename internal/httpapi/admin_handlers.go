@@ -79,14 +79,13 @@ func (a *adminAPI) patchUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Role     *string `json:"role"`
-		Disabled *bool   `json:"disabled"`
+		Disabled *bool `json:"disabled"`
 	}
 	if !decode(w, r, &in) {
 		return
 	}
 	p, _ := auth.PrincipalFrom(r.Context())
-	u, err := a.users.Patch(r.Context(), p.UserID, id, users.PatchInput{Role: in.Role, Disabled: in.Disabled})
+	u, err := a.users.Patch(r.Context(), p.UserID, id, users.PatchInput{Disabled: in.Disabled})
 	if err != nil {
 		a.fail(w, r, err)
 		return

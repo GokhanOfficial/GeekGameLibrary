@@ -51,7 +51,17 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
+      - run: npm test
       - run: npm run build
+
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Start the bundled Kratos, create an account and sign in
+        run: |
+          cp .env.example .env
+          ./scripts/test-kratos.sh
 
   docker:
     runs-on: ubuntu-latest

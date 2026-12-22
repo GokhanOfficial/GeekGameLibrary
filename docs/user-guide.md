@@ -4,21 +4,23 @@ GeekGameLibrary brings your Steam, Epic Games Store, GOG, and Amazon Games libra
 
 ---
 
-## First-run setup
+## Signing in
 
-When you open a newly deployed instance for the first time, GeekGameLibrary redirects you to the setup page:
+Open the site and sign in on the login page. Nothing redirects you elsewhere.
 
-1. Choose a **Username** (`3–32` characters, letters, digits, `_`, `.`, `-`), an optional **Display name** (shown to friends; defaults to your username), and a **Password** (`10` characters minimum, up to `256` bytes).
-2. If the server operator configured `GGL_SETUP_TOKEN`, enter the **Setup token** as well.
-3. Click **Create account**.
+- **Passkey:** click **Sign in with a passkey** and confirm with your fingerprint, face, screen lock or security key.
+- **Password:** open the **Password** tab and enter your username or email and your password.
+- **Second step:** if your account has two-step verification, enter the code from your authenticator app, or click **Use a recovery code**.
 
-The first account automatically becomes the instance **Admin**, and public setup closes permanently. All future accounts are created through invite links.
+If your session ends while you are using the site, a banner tells you and the page stays as it is. Sign in from the banner to continue where you were.
+
+The person who runs the server creates the first administrator (see the [Deployment Guide](deployment.md#docker-compose-deployment)). Everyone else joins through an invite link, or signs in with their account at the central sign-in service when the server uses one.
 
 ---
 
 ## Inviting users
 
-GeekGameLibrary is invite-only. There are two kinds of invite links:
+GeekGameLibrary is invite-only. There are two kinds of invite links. On a server with a central sign-in service, accounts are created there: invite links then only add people who already have one to a group.
 
 ### Instance invites (Admin)
 
@@ -231,8 +233,15 @@ Open the profile menu (top-right avatar) → **Settings** to manage:
 
 - **Profile:** Change your display name and avatar color.
 - **Preferences:** Choose your default library, theme (**Light**, **Dark**, **System**), interface language (**English**, **Türkçe**), and whether to **Hide obscure games by default** (hides rarely rated, barely known titles such as bundle filler or trading-card games that nobody in the view has played recently or for 10+ hours across all libraries).
-- **Password:** Change your password. Doing so automatically revokes all of your other active sessions.
-- **Active sessions:** See every device/browser signed in to your account and revoke any session you do not recognize.
+- **Passkeys:** Add a passkey for this device, or remove one.
+- **Password:** Change your password. Doing so signs out all your other devices.
+- **Authenticator app:** Turn two-step verification on or off by scanning a QR code.
+- **Recovery codes:** Create one-time codes for when you cannot reach your authenticator app. Save them before you confirm.
+- **Active sessions:** See every device signed in to your account and sign out any you do not recognize.
+
+Security changes ask you to confirm your sign-in again if it was a while ago. On a server with a central account portal, these settings live there: use **Account & passkey settings** in the profile menu.
+
+Forgot your password or lost your second step? Ask the person who runs the server; they can reset both.
 
 ---
 
@@ -244,9 +253,9 @@ Instance admins have an **Admin** entry in the top-right profile menu with four 
 
 View every account on the instance, including who invited them, join date, and group count:
 
-- **Make admin / Make regular user:** Promote or demote users (you cannot demote the last enabled admin).
-- **Disable / Enable:** Disabling signs the user out everywhere and revokes their active invites while preserving their data. You cannot disable yourself or the last enabled admin.
-- **Delete:** Permanently deletes the account, its stored store credentials (with best-effort store unlinking), and its ownership data. Groups owned by the deleted user transfer to the longest-standing remaining member, or are deleted if no one else is in them.
+- **Administrators** are marked, but not appointed here: the sign-in service or the server configuration decides (see the [Deployment Guide](deployment.md#administrators)).
+- **Disable / Enable:** Disabling locks the user out of this site at once and revokes their active invites while preserving their data. You cannot disable yourself or the last enabled admin.
+- **Delete:** Permanently deletes the user's data here: their stored store credentials (with best-effort store unlinking), and its ownership data. Groups owned by the deleted user transfer to the longest-standing remaining member, or are deleted if no one else is in them. Their sign-in account is not deleted, so they could sign in again and start empty; use **Disable** to keep someone out.
 
 ### Invites
 

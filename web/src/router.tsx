@@ -7,17 +7,22 @@ import {
   Outlet,
   redirect,
 } from '@tanstack/react-router'
-import { librariesQuery, meQuery, setupStatusQuery } from '@/api/queries'
+import { librariesQuery, meQuery } from '@/api/queries'
+import { AppError } from '@/components/auth/AppError'
 import { NotFound } from '@/components/auth/NotFound'
 import { AppShell } from '@/components/shell/AppShell'
 import { defaultScope } from '@/lib/scope'
+import { ApiError } from '@/api/client'
+import { sessionState } from '@/lib/session-state'
 import {
+  internalPath,
   parseSearch,
   stringifySearch,
   validateAccountsSearch,
   validateAdminSearch,
   validateFreeSearch,
   validateLibrarySearch,
+  validateLoginSearch,
 } from '@/lib/search'
 
 type RouterContext = { queryClient: QueryClient }
@@ -27,19 +32,26 @@ const rootRoute = createRootRouteWithContext<RouterContext>()({
   notFoundComponent: NotFound,
 })
 
-// Authenticated area: rail + content. Sends visitors to setup or login first.
+// Authenticated area: rail + content. Sends visitors without a usable session to login first.
 const appRoute = createRoute({
   getParentRoute: () => rootRoute,
   id: 'app',
-  beforeLoad: async ({ context: { queryClient } }) => {
-    // A cached session proves setup is done, so only probe it when there is none.
-    if (!queryClient.getQueryData(meQuery.queryKey)) {
-      const status = await queryClient.ensureQueryData(setupStatusQuery)
-      if (status.needsSetup) throw redirect({ to: '/setup' })
+  beforeLoad: async ({ context: { queryClient }, location }) => {
+    const toLogin = () => {
+      const target = internalPath(location.href)
+      return redirect({ to: '/login', search: target ? { redirect: target } : {} })
     }
-    const me = await queryClient.ensureQueryData(meQuery)
-    if (!me) throw redirect({ to: '/login' })
+    let me
+    try {
+      me = await queryClient.ensureQueryData(meQuery)
+    } catch (err) {
+      // 403: signed in at Kratos but not usable here yet; the login page explains why.
+      if (err instanceof ApiError && err.status === 403) throw toLogin()
+      throw err
+    }
+    if (!me) throw toLogin()
   },
+  errorComponent: AppError,
   component: AppShell,
 })
 
@@ -113,23 +125,20 @@ const adminRoute = createRoute({
   component: lazyRouteComponent(() => import('./routes/admin'), 'AdminRoute'),
 })
 
-const setupRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: '/setup',
-  beforeLoad: async ({ context: { queryClient } }) => {
-    const status = await queryClient.ensureQueryData(setupStatusQuery)
-    if (!status.needsSetup) throw redirect({ to: '/login' })
-  },
-  component: lazyRouteComponent(() => import('./routes/setup'), 'SetupPage'),
-})
-
 const loginRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/login',
-  beforeLoad: async ({ context: { queryClient } }) => {
-    const status = await queryClient.ensureQueryData(setupStatusQuery)
-    if (status.needsSetup) throw redirect({ to: '/setup' })
-    if (await queryClient.ensureQueryData(meQuery)) throw redirect({ to: '/' })
+  validateSearch: validateLoginSearch,
+  beforeLoad: async ({ context: { queryClient }, search }) => {
+    // The cached user outlives an ended session, so it proves nothing then.
+    if (sessionState() === 'ended') return
+    let me
+    try {
+      me = await queryClient.ensureQueryData(meQuery)
+    } catch {
+      return // the page shows what is wrong
+    }
+    if (me) throw redirect({ href: search.redirect ?? '/' })
   },
   component: lazyRouteComponent(() => import('./routes/login'), 'LoginPage'),
 })
@@ -142,7 +151,6 @@ const inviteRoute = createRoute({
 
 const routeTree = rootRoute.addChildren([
   appRoute.addChildren([indexRoute, libraryRoute, freeRoute, accountsRoute, groupsRoute, groupRoute, settingsRoute, adminRoute]),
-  setupRoute,
   loginRoute,
   inviteRoute,
 ])

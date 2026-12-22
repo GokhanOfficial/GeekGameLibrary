@@ -6,27 +6,36 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+	"strconv"
+	"strings"
 	"time"
 )
 
 // contentSecurityPolicy fits the bundled SPA: same-origin scripts, styles and
 // images (the image proxy is same-origin), inline style attributes for UI
-// primitives, and no framing.
-const contentSecurityPolicy = "default-src 'self'; " +
-	"script-src 'self'; " +
-	"style-src 'self' 'unsafe-inline'; " +
-	"img-src 'self' data: blob:; " +
-	"font-src 'self'; " +
-	"connect-src 'self'; " +
-	"object-src 'none'; " +
-	"base-uri 'self'; " +
-	"form-action 'self'; " +
-	"frame-ancestors 'none'"
+// primitives, and no framing. kratosOrigin is the only other origin scripts may
+// talk to; it is empty when Kratos is proxied on this origin.
+func contentSecurityPolicy(kratosOrigin string) string {
+	connect := "connect-src 'self'"
+	if kratosOrigin != "" {
+		connect += " " + kratosOrigin
+	}
+	return "default-src 'self'; " +
+		"script-src 'self'; " +
+		"style-src 'self' 'unsafe-inline'; " +
+		"img-src 'self' data: blob:; " +
+		"font-src 'self'; " +
+		connect + "; " +
+		"object-src 'none'; " +
+		"base-uri 'self'; " +
+		"form-action 'self'; " +
+		"frame-ancestors 'none'"
+}
 
-func securityHeaders(hsts bool, next http.Handler) http.Handler {
+func securityHeaders(hsts bool, csp string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", contentSecurityPolicy)
+		h.Set("Content-Security-Policy", csp)
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		h.Set("X-Frame-Options", "DENY")
@@ -64,6 +73,28 @@ func (s *statusRecorder) Write(b []byte) (int, error) {
 // Unwrap lets http.ResponseController reach the underlying writer.
 func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
+// logPath is the request path as it may appear in logs. An invite token is a
+// credential, so whatever follows /invite/ (the link people open) or /invites/
+// (the API) is replaced; numeric invite ids of the management routes stay.
+func logPath(r *http.Request) string {
+	segments := strings.Split(r.URL.Path, "/")
+	for i, segment := range segments[:len(segments)-1] {
+		if !strings.EqualFold(segment, "invite") && !strings.EqualFold(segment, "invites") {
+			continue
+		}
+		rest := segments[i+1:]
+		if _, err := strconv.ParseUint(rest[0], 10, 63); err == nil || len(rest) == 1 && rest[0] == "" {
+			continue
+		}
+		out := strings.Join(segments[:i+1], "/") + "/<redacted>"
+		if len(rest) == 2 && (rest[1] == "signup" || rest[1] == "accept") {
+			out += "/" + rest[1]
+		}
+		return out
+	}
+	return r.URL.Path
+}
+
 func logRequests(log *slog.Logger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -78,7 +109,7 @@ func logRequests(log *slog.Logger, next http.Handler) http.Handler {
 		}
 		log.LogAttrs(r.Context(), level, "request",
 			slog.String("method", r.Method),
-			slog.String("path", r.URL.Path),
+			slog.String("path", logPath(r)),
 			slog.Int("status", rec.status),
 			slog.Int64("bytes", rec.bytes),
 			slog.Duration("duration", time.Since(start)),

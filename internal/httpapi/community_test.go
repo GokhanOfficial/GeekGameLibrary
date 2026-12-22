@@ -7,24 +7,23 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/kratos/kratostest"
 )
 
 // world is a test instance with an admin and helpers to add users via invites.
 type world struct {
-	t     *testing.T
-	srv   *httptest.Server
-	admin *client
+	t      *testing.T
+	srv    *httptest.Server
+	kratos *kratostest.Server
+	admin  *client
 }
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
-	srv, _ := newTestServerWith(t, testDist, "")
-	admin := newClient(t, srv)
-	st, body, _ := admin.call("POST", "/api/v1/setup", map[string]string{"username": "admin", "displayName": "Admin", "password": "password-123"})
-	if st != 201 {
-		t.Fatalf("setup = %d %v", st, body)
-	}
-	return &world{t: t, srv: srv, admin: admin}
+	k := kratostest.New(t)
+	srv, _ := newTestServerOpts(t, testDist, "", testOpts{kratos: k})
+	return &world{t: t, srv: srv, kratos: k, admin: newSignedIn(t, srv, k, adminIdentity())}
 }
 
 func inviteToken(t *testing.T, body map[string]any) string {
@@ -45,9 +44,12 @@ func (w *world) newUser(name string) *client {
 		w.t.Fatalf("instance invite = %d %v", st, body)
 	}
 	c := newClient(w.t, w.srv)
-	st, body, _ = c.call("POST", "/api/v1/invites/"+inviteToken(w.t, body)+"/signup", map[string]string{"username": name, "displayName": strings.ToUpper(name[:1]) + name[1:], "password": "password-123"})
+	st, body, _ = c.call("POST", "/api/v1/invites/"+inviteToken(w.t, body)+"/signup", map[string]string{"username": name, "email": name + "@example.com", "displayName": strings.ToUpper(name[:1]) + name[1:], "password": "password-123"})
 	if st != 201 {
 		w.t.Fatalf("signup %s = %d %v", name, st, body)
+	}
+	if st, body, _ = c.signIn(name, testPassword); st != 200 {
+		w.t.Fatalf("sign in %s = %d %v", name, st, body)
 	}
 	return c
 }
@@ -123,7 +125,7 @@ func TestAdminEndpointsRequireAdminRole(t *testing.T) {
 	w := newWorld(t)
 	bob := w.newUser("bob")
 	for _, r := range [][3]string{
-		{"GET", "/api/v1/admin/users", ""}, {"PATCH", "/api/v1/admin/users/1", `{"role":"user"}`}, {"DELETE", "/api/v1/admin/users/1", ""},
+		{"GET", "/api/v1/admin/users", ""}, {"PATCH", "/api/v1/admin/users/1", `{"disabled":true}`}, {"DELETE", "/api/v1/admin/users/1", ""},
 		{"GET", "/api/v1/admin/invites", ""}, {"POST", "/api/v1/admin/invites", `{"maxUses":1,"expiresInHours":1}`}, {"DELETE", "/api/v1/admin/invites/1", ""},
 		{"GET", "/api/v1/admin/settings", ""}, {"PATCH", "/api/v1/admin/settings", `{}`},
 	} {
@@ -347,9 +349,12 @@ func TestGroupInviteFlow(t *testing.T) {
 
 	// New account via the group invite joins the group.
 	newbie := newClient(t, w.srv)
-	st, body, _ = newbie.call("POST", "/api/v1/invites/"+token+"/signup", map[string]string{"username": "newbie", "displayName": "Newbie", "password": "password-123"})
-	if st != 201 || body["csrfToken"] == "" || body["user"].(map[string]any)["defaultGroupId"] == nil {
+	st, body, _ = newbie.call("POST", "/api/v1/invites/"+token+"/signup", map[string]string{"username": "newbie", "email": "newbie@example.com", "displayName": "Newbie", "password": "password-123"})
+	if st != 201 || body["user"].(map[string]any)["defaultGroupId"] == nil {
 		t.Fatalf("signup = %d %v", st, body)
+	}
+	if st, body, _ = newbie.signIn("newbie@example.com", testPassword); st != 200 {
+		t.Fatalf("sign in after signup = %d %v", st, body)
 	}
 	if st, _, _ = newbie.call("GET", "/api/v1/groups/"+gid, nil); st != 200 {
 		t.Fatalf("new user cannot see group: %d", st)
@@ -358,7 +363,7 @@ func TestGroupInviteFlow(t *testing.T) {
 	if _, body, _ = anon.call("GET", "/api/v1/invites/"+token, nil); body["valid"] != false {
 		t.Fatalf("used-up preview = %v", body)
 	}
-	st, body, _ = newClient(t, w.srv).call("POST", "/api/v1/invites/"+token+"/signup", map[string]string{"username": "late", "displayName": "Late", "password": "password-123"})
+	st, body, _ = newClient(t, w.srv).call("POST", "/api/v1/invites/"+token+"/signup", map[string]string{"username": "late", "email": "late@example.com", "displayName": "Late", "password": "password-123"})
 	if st != 404 || errCode(body) != "invite_invalid" {
 		t.Fatalf("late signup = %d %v", st, body)
 	}
@@ -400,20 +405,24 @@ func TestInstanceInviteFlow(t *testing.T) {
 		t.Fatalf("accept instance = %d %v", st, body)
 	}
 	// Taken username keeps the invite alive.
-	st, body, _ = anon.call("POST", "/api/v1/invites/"+token+"/signup", map[string]string{"username": "Alice", "displayName": "A", "password": "password-123"})
+	st, body, _ = anon.call("POST", "/api/v1/invites/"+token+"/signup", map[string]string{"username": "Alice", "email": "Alice@example.com", "displayName": "A", "password": "password-123"})
 	if st != 409 || errCode(body) != "username_taken" {
 		t.Fatalf("taken = %d %v", st, body)
 	}
-	st, body, _ = anon.call("POST", "/api/v1/invites/"+token+"/signup", map[string]string{"username": "dave", "displayName": "Dave", "password": "password-123"})
+	st, body, _ = anon.call("POST", "/api/v1/invites/"+token+"/signup", map[string]string{"username": "dave", "email": "dave@example.com", "displayName": "Dave", "password": "password-123"})
 	u, _ := body["user"].(map[string]any)
 	if st != 201 || u["role"] != "user" || u["defaultGroupId"] != nil {
 		t.Fatalf("signup = %d %v", st, body)
 	}
-	if st, _, _ = anon.call("GET", "/api/v1/auth/me", nil); st != 200 {
-		t.Fatalf("signup did not sign in: %d", st)
+	if st, body, _ = anon.signIn("dave", testPassword); st != 200 {
+		t.Fatalf("sign in after signup = %d %v", st, body)
+	}
+	_, body, _ = anon.call("GET", "/api/v1/auth/me", nil)
+	if me, _ := body["user"].(map[string]any); me["id"] != u["id"] {
+		t.Fatalf("signed in as %v, want the user the invite created (%v)", body, u["id"])
 	}
 	// Unknown fields and a role escalation attempt are rejected.
-	st, body, _ = newClient(t, w.srv).call("POST", "/api/v1/invites/"+token+"/signup", map[string]string{"username": "x-user", "displayName": "X", "password": "password-123", "role": "admin"})
+	st, body, _ = newClient(t, w.srv).call("POST", "/api/v1/invites/"+token+"/signup", map[string]string{"username": "x-user", "email": "x-user@example.com", "displayName": "X", "password": "password-123", "role": "admin"})
 	if st != 400 || errCode(body) != "unknown_field" {
 		t.Fatalf("role in signup = %d %v", st, body)
 	}
@@ -440,7 +449,7 @@ func TestInviteAttemptsAreRateLimited(t *testing.T) {
 	var st int
 	var body map[string]any
 	for range 40 {
-		st, body, _ = anon.call("POST", "/api/v1/invites/"+strings.Repeat("Q", 43)+"/signup", map[string]string{"username": "xx-user", "displayName": "X", "password": "password-123"})
+		st, body, _ = anon.call("POST", "/api/v1/invites/"+strings.Repeat("Q", 43)+"/signup", map[string]string{"username": "xx-user", "email": "xx-user@example.com", "displayName": "X", "password": "password-123"})
 		if st == 429 {
 			break
 		}
@@ -455,7 +464,7 @@ func TestSignupIsCSRFProtectedAgainstCrossOrigin(t *testing.T) {
 	_, body, _ := w.admin.call("POST", "/api/v1/admin/invites", map[string]int{"maxUses": 1, "expiresInHours": 1})
 	token := inviteToken(t, body)
 	st, body, _ := newClient(t, w.srv).call("POST", "/api/v1/invites/"+token+"/signup",
-		map[string]string{"username": "evil", "displayName": "E", "password": "password-123"}, "Sec-Fetch-Site", "cross-site")
+		map[string]string{"username": "evil", "email": "evil@example.com", "displayName": "E", "password": "password-123"}, "Sec-Fetch-Site", "cross-site")
 	if st != 403 || errCode(body) != "cross_origin" {
 		t.Fatalf("cross-origin signup = %d %v", st, body)
 	}

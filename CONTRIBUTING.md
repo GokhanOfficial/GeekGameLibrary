@@ -16,12 +16,13 @@ Run from the repository root:
 ```sh
 make generate                  # regenerate internal/db/sqlc (installs pinned sqlc into ./bin)
 make migration name=<name>     # create a new goose SQL migration in internal/db/migrations
-make test                      # go test ./...
+make test                      # go test ./... and the web tests
 make lint                      # go vet, golangci-lint (if installed), web lint and typecheck
 make build                     # npm ci && npm run build in web/, then static binary bin/ggl
 export GGL_MASTER_KEY=$(openssl rand -base64 32)
+make dev-kratos                # Ory Kratos on 127.0.0.1:4433 (Docker), for signing in
 make run                       # backend on :8080 with data in ./data
-make web-dev                   # Vite dev server proxying /api, /img, /healthz to 127.0.0.1:8080
+make web-dev                   # Vite dev server proxying /api, /_auth, /img, /healthz to 127.0.0.1:8080
 make clean                     # remove bin/ggl and web/dist contents
 ```
 
@@ -33,7 +34,7 @@ To iterate on the UI without running the Go backend or linking real store accoun
 cd web && npm run dev:mock
 ```
 
-Append `?mock=` flags in the browser URL to test states such as `large` (3,000 games), `anon`, `setup`, `setuptoken`, or `empty`. The mock module is stripped from all production builds.
+Append `?mock=` flags in the browser URL to test states such as `large` (3,000 games), `anon`, `portal` (central sign-in service), or `empty`. The mock accepts any name and password; password `wrong` is refused, and name `2fa` asks for a second step (code `123456`). The mock module is stripped from all production builds.
 
 ## Rules and code conventions
 
@@ -58,7 +59,7 @@ Also list the upstream file and commit in [`.github/upstream-watch.json`](.githu
 
 ## Testing
 
-- Run `go test -race ./...` and `make lint` before opening a pull request.
+- Run `go test -race ./...`, `npm test` in `web/` and `make lint` before opening a pull request.
 - Core business rules (permissions, group visibility, matching, sync safety, HTTP hardening) should have deterministic unit/integration tests.
 - Store connectors are tested against recorded, anonymized HTTP fixtures under `internal/stores/<store>/testdata/`. CI never uses real store credentials.
 - Opt-in live connector smoke tests use `//go:build live` (`go test -tags live ...`) and are strictly for manual local verification.

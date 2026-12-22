@@ -19,6 +19,8 @@ import (
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/groups"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/kratos"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/kratos/kratostest"
 )
 
 type env struct {
@@ -28,6 +30,7 @@ type env struct {
 	svc     *Service
 	groups  *groups.Service
 	limiter *auth.LoginLimiter
+	kratos  *kratostest.Server
 	now     atomic.Int64
 }
 
@@ -44,18 +47,14 @@ func newEnv(t *testing.T) *env {
 	if _, err := db.Migrate(ctx, conn); err != nil {
 		t.Fatal(err)
 	}
-	hasher, err := auth.NewHasher(auth.Params{Memory: 64, Iterations: 1, Parallelism: 1, SaltLen: 16, KeyLen: 32}, 4)
-	if err != nil {
-		t.Fatal(err)
-	}
-	e := &env{t: t, db: conn, q: sqlc.New(conn)}
+	e := &env{t: t, db: conn, q: sqlc.New(conn), kratos: kratostest.New(t)}
 	e.now.Store(1_800_000_000)
 	e.limiter = auth.NewLoginLimiter(auth.LimiterConfig{
 		IP:  auth.LimitPolicy{FreeFailures: 3, BaseLockout: time.Minute, MaxLockout: time.Hour, Forget: time.Hour},
 		Now: e.clock,
 	})
-	authSvc := auth.NewService(auth.ServiceDeps{DB: conn, Hasher: hasher, Limiter: e.limiter, Now: e.clock})
-	e.svc = New(Deps{DB: conn, Auth: authSvc, Limiter: e.limiter, BaseURL: "https://ggl.example.com/", Now: e.clock})
+	authSvc := auth.NewService(auth.ServiceDeps{DB: conn, Now: e.clock})
+	e.svc = New(Deps{DB: conn, Auth: authSvc, Registrar: kratos.NewClient(e.kratos.URL, nil), Limiter: e.limiter, BaseURL: "https://ggl.example.com/", Now: e.clock})
 	e.groups = groups.New(conn, e.clock)
 	return e
 }
@@ -63,7 +62,7 @@ func newEnv(t *testing.T) *env {
 func (e *env) user(name, role string) int64 {
 	e.t.Helper()
 	id, err := e.q.CreateUser(context.Background(), sqlc.CreateUserParams{
-		Username: name, DisplayName: name, PasswordHash: "x", Role: role, PasswordChangedAt: 1, CreatedAt: 1,
+		Username: name, DisplayName: name, Role: role, CreatedAt: 1,
 	})
 	if err != nil {
 		e.t.Fatal(err)
@@ -116,7 +115,7 @@ func wantCode(t *testing.T, err error, code string) {
 }
 
 func signup(name string) SignupInput {
-	return SignupInput{Username: name, DisplayName: name, Password: "password-123"}
+	return SignupInput{Username: name, DisplayName: name, Email: name + "@example.com", Password: "password-123"}
 }
 
 func TestTokenIsStoredOnlyAsHash(t *testing.T) {
@@ -359,7 +358,7 @@ func TestSignupCreatesUserAndJoinsGroup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u.Role != "user" || !u.InvitedBy.Valid || u.InvitedBy.Int64 != alice || u.PasswordHash == "" {
+	if u.Role != "user" || !u.InvitedBy.Valid || u.InvitedBy.Int64 != alice || !u.KratosID.Valid {
 		t.Fatalf("user = %+v", u)
 	}
 	d, err := e.groups.Get(ctx, u.ID, gid)
@@ -403,7 +402,7 @@ func TestFailedSignupDoesNotConsumeInvite(t *testing.T) {
 		t.Fatalf("taken = %v", err)
 	}
 	var ve *auth.ValidationError
-	if _, err = e.svc.Signup(ctx, "5.5.5.5", tok, SignupInput{Username: "ok-name", DisplayName: "x", Password: "short"}); !errors.As(err, &ve) {
+	if _, err = e.svc.Signup(ctx, "5.5.5.5", tok, SignupInput{Username: "ok-name", DisplayName: "x", Email: "ok@example.com", Password: "short"}); !errors.As(err, &ve) {
 		t.Fatalf("weak password = %v", err)
 	}
 	if p, _ := e.svc.Preview(ctx, tok); !p.Valid {
@@ -731,5 +730,66 @@ func TestGroupInviteAcceptCleansUpPendingJoinRequest(t *testing.T) {
 	}
 	if reqs, err := e.groups.ListJoinRequests(ctx, bob); err != nil || len(reqs) != 0 {
 		t.Fatalf("pending reqs survived group invite accept: %+v %v", reqs, err)
+	}
+}
+
+func TestSignupRefusedByKratosGivesTheUseBack(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	admin := e.user("admin", "admin")
+	c, tok := e.instanceInvite(admin, 1, 24)
+	// An identity without a local user: only Kratos knows the address is taken.
+	e.kratos.AddIdentity(kratostest.Identity{Username: "someone", Email: "taken@example.com"})
+
+	in := signup("fresh")
+	in.Email = "Taken@example.com"
+	_, err := e.svc.Signup(ctx, "1.1.1.1", tok, in)
+	wantCode(t, err, "account_exists")
+
+	for _, tc := range []struct{ email, password, code string }{
+		{"no-at-sign", "password-123", "email_invalid"},
+		{"fresh@example.com", "breached-password", "password_rejected"},
+	} {
+		in := signup("fresh")
+		in.Email, in.Password = tc.email, tc.password
+		var ve *auth.ValidationError
+		if _, err := e.svc.Signup(ctx, "1.1.1.2", tok, in); !errors.As(err, &ve) || ve.Code != tc.code {
+			t.Fatalf("%s = %v", tc.code, err)
+		}
+	}
+	e.kratos.SetDown(true)
+	if _, err := e.svc.Signup(ctx, "1.1.1.3", tok, signup("fresh")); !errors.Is(err, kratos.ErrUnavailable) {
+		t.Fatalf("kratos down = %v", err)
+	}
+	e.kratos.SetDown(false)
+	if got := e.useCount(c.Invite.ID); got != 0 {
+		t.Fatalf("failed signups cost %d uses", got)
+	}
+	var n int
+	if err := e.db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("users = %d, %v; want only the admin", n, err)
+	}
+	if _, err := e.svc.Signup(ctx, "1.1.1.4", tok, signup("fresh")); err != nil {
+		t.Fatalf("the invite must still work: %v", err)
+	}
+}
+
+func TestSignupNeedsARegistrar(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	admin := e.user("admin", "admin")
+	_, tok := e.instanceInvite(admin, 1, 24)
+	central := New(Deps{DB: e.db, Auth: auth.NewService(auth.ServiceDeps{DB: e.db}), Limiter: e.limiter, Now: e.clock})
+	if central.SignupAllowed() || !e.svc.SignupAllowed() {
+		t.Fatal("SignupAllowed must follow the registrar")
+	}
+	_, err := central.Signup(ctx, "1.1.1.1", tok, signup("fresh"))
+	wantCode(t, err, "registration_disabled")
+
+	e.kratos.DisableRegistration()
+	_, err = e.svc.Signup(ctx, "1.1.1.1", tok, signup("fresh"))
+	wantCode(t, err, "registration_disabled")
+	if p, _ := e.svc.Preview(ctx, tok); !p.Valid {
+		t.Fatal("the invite was spent")
 	}
 }

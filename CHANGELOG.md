@@ -6,8 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+**Breaking: sign-in moved to [Ory Kratos](https://www.ory.sh/kratos/).** Read [Moving to Ory Kratos](docs/deployment.md#moving-to-ory-kratos) and back up the database before upgrading.
+
 ### Added
 
+- Sign in with a passkey or a password, with an authenticator app and recovery codes as an optional second step, without leaving the page. Passkeys, password, two-step verification and sessions are managed in **Settings**, or in a central account portal (`PORTAL_SETTINGS_URL`).
+- `docker-compose.yml` runs the app with a small bundled Kratos (SQLite); `docker-compose.central.yml` connects to a central one. New settings: `KRATOS_PUBLIC_URL`, `KRATOS_INTERNAL_URL`, `PORTAL_SETTINGS_URL`, `ADMIN_ROLE_NAME`, `ADMIN_EMAILS`.
+- Existing users keep all their data: they are linked once to their Kratos identity by the id from the former OIDC sign-in, then by verified email. `ggl link-user` links the rest by hand.
+- When the session ends or the server is unreachable, a banner says so and the open page stays.
 - Free-to-keep giveaways from Epic Games Store, Amazon Luna (Prime), and optional IsThereAnyDeal, with hourly refreshes and personal or group ownership. Choose sources with `GGL_GIVEAWAY_SOURCES`.
 - Game details include IGDB completion estimates and submission counts when available.
 - Epic Games Store library sync now includes total playtime for each game when available.
@@ -16,6 +22,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - The library loads in pages of 60 games as you scroll; searching, filtering and sorting happen on the server (`GET /api/v1/libraries/{scope}/games`). `GET /api/v1/libraries/{scope}/recent` accepts `?hideObscure=true`. Search now also matches genres.
 - The library's "recently played" strip (Steam only) is now a "recently added" strip covering all stores, with new additions ranked ahead of initial account imports. `GET /api/v1/libraries/{scope}/recent` returns `RecentAddition` objects (`addedAt`, `store`, `coverUrl`) instead of `lastPlayedAt`.
+
+### Removed
+
+- Local passwords, first-run setup, server-side sessions and the OIDC client, with `GGL_SETUP_TOKEN`, all `GGL_OIDC_*` settings, `compose.example.yml` and the endpoints `/setup`, `/setup/status`, `/auth/login`, `/auth/password`, `/auth/sessions` and `/auth/oidc/*`.
+- Changing the admin role in the admin panel. Kratos (`metadata_public.role`) or `ADMIN_EMAILS` decides who is an administrator.
+
+### Security
+
+- Invite tokens no longer appear in request logs.
 
 ### Fixed
 

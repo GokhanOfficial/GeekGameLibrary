@@ -220,6 +220,16 @@ func (q *Queries) ListInvites(ctx context.Context, kind string) ([]ListInvitesRo
 	return items, nil
 }
 
+const refundInvite = `-- name: RefundInvite :exec
+UPDATE invites SET use_count = use_count - 1 WHERE id = ? AND use_count > 0
+`
+
+// Gives back a use that did not lead to an account.
+func (q *Queries) RefundInvite(ctx context.Context, id int64) error {
+	_, err := q.db.ExecContext(ctx, refundInvite, id)
+	return err
+}
+
 const revokeAllGroupInvites = `-- name: RevokeAllGroupInvites :execrows
 UPDATE invites SET revoked_at = COALESCE(revoked_at, ?) WHERE group_id = ?
 `

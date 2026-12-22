@@ -61,26 +61,24 @@ func (a *invitesAPI) accept(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, map[string]any{"group": map[string]any{"id": j.GroupID, "name": j.GroupName}})
 }
 
+// signup creates the account; the browser then signs in through Kratos like
+// anyone else.
 func (a *invitesAPI) signup(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Username    string `json:"username"`
 		DisplayName string `json:"displayName"`
+		Email       string `json:"email"`
 		Password    string `json:"password"`
 	}
 	if !decode(w, r, &in) {
 		return
 	}
 	u, err := a.svc.Signup(r.Context(), a.auth.clientIP.Resolve(r), r.PathValue("token"), invites.SignupInput{
-		Username: in.Username, DisplayName: in.DisplayName, Password: in.Password,
+		Username: in.Username, DisplayName: in.DisplayName, Email: in.Email, Password: in.Password,
 	})
 	if err != nil {
 		a.fail(w, r, err)
 		return
 	}
-	// Replace any session the browser already had, then sign the new user in.
-	if err := a.auth.sessions.Destroy(r.Context(), w, r); err != nil {
-		a.fail(w, r, err)
-		return
-	}
-	a.auth.startSession(w, r, u, http.StatusCreated)
+	WriteJSON(w, http.StatusCreated, map[string]any{"user": toUserJSON(u)})
 }

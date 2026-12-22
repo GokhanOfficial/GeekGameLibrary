@@ -396,28 +396,39 @@
     "displayName": "Display name",
     "displayNameHint": "Shown to your friends. Defaults to your username.",
     "password": "Password",
-    "or": "or"
-  },
-  "setup": {
-    "title": "Welcome",
-    "lead": "Create the first account. It becomes the admin of this instance.",
-    "submit": "Create account",
-    "creating": "Creating…",
-    "token": "Setup token",
-    "tokenHint": "The operator set GGL_SETUP_TOKEN on this server; copy it from there.",
-    "oidcSubmit": "Continue with {{provider}}",
-    "oidcTokenHint": "You will be asked for the setup token after signing in.",
-    "oidcTitle": "Claim admin access",
-    "oidcLead": "Enter the setup token to create the first admin account with this identity.",
-    "oidcConfirm": "Verify token and sign in",
-    "oidcRetry": "Start sign-in again"
+    "email": "Email"
   },
   "login": {
     "title": "Sign in",
     "lead": "Your libraries and your friends' libraries, in one place.",
     "submit": "Sign in",
     "submitting": "Signing in…",
-    "oidcSubmit": "Sign in with {{provider}}"
+    "methods": "Sign-in method",
+    "confirm": "Confirm",
+    "otherAccount": "Use another account",
+    "refusedTitle": "You cannot use this account",
+    "unavailableTitle": "Not available right now",
+    "passkey": {
+      "tab": "Passkey",
+      "hint": "Sign in with your fingerprint, face, screen lock or security key.",
+      "submit": "Sign in with a passkey"
+    },
+    "password": {
+      "tab": "Password",
+      "identifier": "Username or email"
+    },
+    "second": {
+      "title": "One more step",
+      "lead": "Your account is protected with two-step verification.",
+      "totp": "Authenticator code",
+      "totpHint": "The 6-digit code from your authenticator app.",
+      "recovery": "Recovery code",
+      "recoveryHint": "One of the codes you saved. Each works once.",
+      "submit": "Verify",
+      "useRecovery": "Use a recovery code",
+      "useTotp": "Use the authenticator app",
+      "unsupported": "This account uses a second step this page does not support. Sign in at your account portal first."
+    }
   },
   "invite": {
     "checking": "Checking invite…",
@@ -436,22 +447,15 @@
     "signup": "Create account",
     "signupJoin": "Create account and join",
     "creating": "Creating…",
-    "haveAccount": "Already have an account?"
+    "haveAccount": "Already have an account?",
+    "signInTitle": "Sign in to continue",
+    "signInLead": "Accounts for this site are created by the administrator. Sign in if you already have one.",
+    "signInGroupLead": "Sign in to accept the invite. Accounts for this site are created by the administrator."
   },
   "errors": {
-    "invalid_credentials": "Incorrect username or password.",
     "local_login_disabled": "Local sign-in is disabled on this instance. Use SSO instead.",
-    "password_not_set": "This account signs in with SSO and has no local password.",
-    "oidc_provider_error": "Sign-in was cancelled or rejected by the identity provider.",
-    "oidc_provider_unavailable": "The identity provider could not be reached. Try again in a moment.",
-    "oidc_callback_failed": "Single sign-on failed. Please try signing in again.",
-    "oidc_account_disabled": "Your account has been disabled.",
-    "oidc_registration_disabled": "New accounts via SSO are disabled on this instance.",
-    "oidc_setup_expired": "Your sign-in session expired. Start again.",
     "unauthenticated": "Please sign in to continue.",
     "rate_limited": "Too many attempts. Try again in a few minutes.",
-    "already_set_up": "This instance is already set up. Sign in instead.",
-    "setup_token_invalid": "The setup token is missing or incorrect.",
     "server_busy": "The server is busy right now. Try again in a moment.",
     "unknown": "Something went wrong. Please try again.",
     "network": "Could not reach the server. Check your connection and try again.",
@@ -461,7 +465,6 @@
     "csrf_invalid": "Your session looks out of date. Reload the page and try again.",
     "cross_origin": "The request was blocked. Reload the page and try again.",
     "username_taken": "That username is already taken.",
-    "current_password_invalid": "Your current password is incorrect.",
     "password_too_short": "Password must be at least 10 characters.",
     "password_too_long": "Password must be at most 256 bytes.",
     "password_invalid": "Password contains characters that are not allowed.",
@@ -488,7 +491,6 @@
     "last_admin": "You can't remove the last admin. Make someone else an admin first.",
     "cannot_disable_self": "You can't disable your own account.",
     "cannot_delete_self": "You can't delete your own account.",
-    "role_invalid": "That role is not valid.",
     "unknown_setting": "That setting does not exist.",
     "setting_invalid": "That value is not valid for this setting.",
     "setting_locked": "This setting is fixed in the server configuration and cannot be changed here.",
@@ -504,7 +506,25 @@
     "invalid_input": "That sign-in value could not be used. Copy it again from the store's page.",
     "upstream_error": "The store could not be reached or returned an unexpected response. Try again.",
     "merge_invalid": "Pick a target game and at least one other game to merge into it.",
-    "limit_invalid": "That page size is not allowed."
+    "limit_invalid": "That page size is not allowed.",
+    "sign_in_failed": "Sign-in did not work. Please try again.",
+    "flow_expired": "The form had expired and was renewed. Please try again.",
+    "auth_unavailable": "The sign-in service cannot be reached. Try again in a moment.",
+    "account_disabled": "This account is disabled.",
+    "account_link_conflict": "Your sign-in matches more than one existing account. Ask the administrator to link it.",
+    "second_factor_required": "Finish two-step verification first.",
+    "session_not_received": "You signed in, but this site did not receive the session. The administrator should check the cookie domain of the sign-in service.",
+    "session_inactive": "Your session ended. Sign in again.",
+    "session_refresh_required": "Confirm that it is you first.",
+    "session_already_available": "You are already signed in. Reload the page.",
+    "passkey_cancelled": "The passkey prompt was closed or timed out.",
+    "passkey_exists": "This device already has a passkey for your account.",
+    "passkey_failed": "This device could not use a passkey here. Try your password.",
+    "email_invalid": "Enter a valid email address.",
+    "account_exists": "An account with this email or username already exists.",
+    "password_rejected": "This password is not allowed. Choose a different one.",
+    "registration_disabled": "New accounts cannot be created here.",
+    "registration_rejected": "These details were not accepted. Check them and try again."
   },
   "notFound": {
     "title": "Page not found",
@@ -535,7 +555,8 @@
   "menu": {
     "settings": "Settings",
     "groups": "Groups",
-    "admin": "Admin"
+    "admin": "Admin",
+    "account": "Account & passkey settings"
   },
   "invites": {
     "uses": "Number of uses",
@@ -694,28 +715,68 @@
       "hideObscureOn": "Obscure games are now hidden by default.",
       "hideObscureOff": "Obscure games are now shown by default."
     },
-    "password": {
-      "title": "Password",
-      "lead": "Changing your password signs you out on all other devices.",
-      "current": "Current password",
-      "new": "New password",
-      "confirm": "Confirm new password",
-      "hint": "At least {{count}} characters.",
-      "mismatch": "Passwords do not match.",
-      "submit": "Change password",
-      "changed": "Password changed. Your other sessions were signed out."
-    },
     "sessions": {
       "title": "Active sessions",
-      "lead": "Devices where you are signed in. Revoke any you do not recognize.",
+      "lead": "Devices where you are signed in. Sign out any you do not recognize.",
       "error": "Sessions could not be loaded. Reload the page to try again.",
       "current": "This device",
       "browserOn": "{{browser}} on {{os}}",
       "unknownDevice": "Unknown device",
-      "lastSeen": "Active {{when}}",
       "signedIn": "Signed in {{date}}",
       "revoke": "Revoke",
-      "revoked": "Session revoked."
+      "revoked": "Session revoked.",
+      "revokeAll": "Sign out all others",
+      "allRevoked": "Your other sessions were signed out."
+    },
+    "security": {
+      "title": "Sign-in security",
+      "portalLead": "Your password, passkeys and two-step verification are managed in your account portal.",
+      "error": "Security settings could not be loaded. Reload the page to try again.",
+      "confirmTitle": "Confirm it is you",
+      "confirmLead": "Security changes need a recent sign-in."
+    },
+    "passkeys": {
+      "title": "Passkeys",
+      "lead": "Sign in with your fingerprint, face or screen lock instead of a password.",
+      "unnamed": "Passkey",
+      "added": "Added {{date}}",
+      "add": "Add a passkey",
+      "created": "Passkey added.",
+      "remove": "Remove",
+      "removed": "Passkey removed.",
+      "unsupported": "This browser or connection does not support passkeys. They need HTTPS."
+    },
+    "password": {
+      "title": "Password",
+      "lead": "Choose a new password for signing in.",
+      "new": "New password",
+      "confirm": "Confirm new password",
+      "mismatch": "Passwords do not match.",
+      "submit": "Change password",
+      "changed": "Password changed."
+    },
+    "totp": {
+      "title": "Authenticator app",
+      "lead": "Ask for a code from an app on your phone when you sign in.",
+      "on": "On",
+      "qrAlt": "QR code for your authenticator app",
+      "secret": "Or enter this key by hand",
+      "add": "Turn on",
+      "enabled": "Two-step verification is on. Create recovery codes too.",
+      "remove": "Turn off",
+      "disabled": "Two-step verification is off."
+    },
+    "recovery": {
+      "title": "Recovery codes",
+      "lead": "One-time codes for signing in when you cannot reach your authenticator app.",
+      "create": "Create recovery codes",
+      "regenerate": "Create new codes",
+      "reveal": "Show codes",
+      "disable": "Turn off",
+      "copy": "All codes",
+      "confirm": "I saved these codes",
+      "saved": "Recovery codes are active.",
+      "disabled": "Recovery codes are off."
     }
   },
   "admin": {
@@ -730,7 +791,7 @@
     },
     "users": {
       "title": "Users",
-      "lead": "Everyone with an account on this instance.",
+      "lead": "Everyone who has signed in here. Who is an admin is decided at the sign-in service.",
       "error": "Users could not be loaded. Reload the page to try again.",
       "role": {
         "admin": "Admin"
@@ -740,23 +801,19 @@
       "groups_other": "{{count}} groups",
       "joined": "Joined {{date}}",
       "invitedBy": "Invited by {{name}}",
-      "makeAdmin": "Make admin",
-      "makeUser": "Make regular user",
-      "promoted": "{{name}} is now an admin.",
-      "demoted": "{{name}} is now a regular user.",
       "disable": "Disable",
       "enable": "Enable",
-      "disabledToast": "{{name}} was disabled and signed out.",
+      "disabledToast": "{{name}} was disabled.",
       "enabledToast": "{{name}} can sign in again.",
       "delete": "Delete",
       "deletedToast": "{{name}} was deleted.",
       "disableConfirm": {
         "title": "Disable {{name}}?",
-        "body": "They will be signed out everywhere and cannot sign in until you enable their account again. Their data is kept."
+        "body": "They cannot use this site until you enable the account again. Their data is kept."
       },
       "deleteConfirm": {
         "title": "Delete {{name}}?",
-        "body": "This deletes the account, its store sign-ins and its ownership data right away. Groups they own pass to the longest-standing member, or are deleted if nobody else is in them."
+        "body": "This deletes the user, their store sign-ins and their ownership data right away. Groups they own pass to the longest-standing member, or are deleted if nobody else is in them. Their sign-in account is not deleted: if they sign in again, they start over with an empty library. Disable them instead to keep them out."
       }
     },
     "invites": {
@@ -998,5 +1055,27 @@
       "noEnd": "{{title}} is free {{at}}",
       "seeAll": "See all"
     }
+  },
+  "session": {
+    "ended": "Your session ended. Sign in again to continue.",
+    "unreachable": "The server cannot be reached. What you see may be out of date."
+  },
+  "kratos": {
+    "unknown": "This did not work. Check your input and try again.",
+    "4000001": "That was not accepted. Please try again.",
+    "4000002": "Fill in every field.",
+    "4000005": "This password is not allowed. Choose a different one.",
+    "4000006": "Incorrect username, email or password.",
+    "4000007": "An account with these details already exists.",
+    "4000008": "That code is not correct. Check the time on your device and try again.",
+    "4000010": "Verify your email address before signing in.",
+    "4000012": "This recovery code was already used.",
+    "4000015": "No account uses this passkey.",
+    "4000016": "That recovery code is not correct.",
+    "4000031": "The password is too similar to your username or email.",
+    "4000032": "The password must be at least {{min}} characters.",
+    "4000033": "The password is too long.",
+    "4000034": "This password appeared in a data breach. Choose a different one.",
+    "4000037": "No account uses this passkey."
   }
 }

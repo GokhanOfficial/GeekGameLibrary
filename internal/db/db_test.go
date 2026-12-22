@@ -120,8 +120,8 @@ func TestCoreSchemaInvariants(t *testing.T) {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}
-	mustExec(`INSERT INTO users (id, username, display_name, password_hash, password_changed_at, created_at) VALUES (1, 'Alice', 'Alice', 'x', 0, 0), (2, 'bob', 'Bob', 'x', 0, 0)`)
-	if _, err := conn.ExecContext(ctx, `INSERT INTO users (username, display_name, password_hash, password_changed_at, created_at) VALUES ('alice', 'dup', 'x', 0, 0)`); err == nil {
+	mustExec(`INSERT INTO users (id, username, display_name, created_at) VALUES (1, 'Alice', 'Alice', 0), (2, 'bob', 'Bob', 0)`)
+	if _, err := conn.ExecContext(ctx, `INSERT INTO users (username, display_name, created_at) VALUES ('alice', 'dup', 0)`); err == nil {
 		t.Fatal("usernames must be unique case-insensitively")
 	}
 	mustExec(`INSERT INTO groups (id, name, created_by, created_at) VALUES (1, 'G', 1, 0)`)
@@ -233,5 +233,82 @@ func TestMigration00010UpDown(t *testing.T) {
 	}
 	if err := conn.QueryRowContext(ctx, query).Scan(&times[0], &times[1], &times[2], &times[3], &times[4]); err != nil {
 		t.Fatalf("game missing after reapplying 00010: %v", err)
+	}
+}
+
+// The Kratos migration must keep every user and everything that hangs off
+// them: linking to identities works from the old OIDC rows.
+func TestMigration00012KeepsUserData(t *testing.T) {
+	ctx := context.Background()
+	conn := openTemp(t)
+	provider, err := goose.NewProvider(goose.DialectSQLite3, conn, migrations.FS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.UpTo(ctx, 11); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO users (id, username, display_name, password_hash, role, password_changed_at, created_at, locale, theme, avatar_hue) VALUES
+			(1, 'alice', 'Alice', '', 'admin', 0, 5, 'tr', 'dark', 77), (2, 'bob', 'Bob', 'local-hash', 'user', 9, 6, NULL, 'system', 3)`,
+		`INSERT INTO user_oidc_identities (user_id, issuer, subject, email, created_at) VALUES (1, 'https://idp.example.com', 'legacy-1', 'alice@example.com', 1)`,
+		`INSERT INTO sessions (token_hash, user_id, created_at, expires_at, last_seen_at) VALUES (x'01', 1, 0, 99, 0)`,
+		`INSERT INTO groups (id, name, created_by, created_at) VALUES (1, 'G', 1, 0)`,
+		`INSERT INTO group_members (group_id, user_id, role, joined_at) VALUES (1, 1, 'owner', 0), (1, 2, 'member', 0)`,
+		`UPDATE users SET default_group_id = 1, invited_by = 1 WHERE id = 2`,
+		`INSERT INTO store_accounts (id, user_id, store, external_id, display_name, next_sync_at, created_at) VALUES (1, 1, 'steam', 'x', 'X', 0, 0)`,
+	} {
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	snapshot := func() string {
+		t.Helper()
+		var out string
+		for _, q := range []string{
+			`SELECT group_concat(id || username || display_name || role || created_at || coalesce(locale, '-') || theme || avatar_hue || coalesce(default_group_id, '-') || coalesce(invited_by, '-')) FROM users`,
+			`SELECT group_concat(user_id || issuer || subject || email) FROM user_oidc_identities`,
+			`SELECT group_concat(group_id || user_id || role) FROM group_members`,
+			`SELECT group_concat(id || user_id || external_id) FROM store_accounts`,
+		} {
+			var part sql.NullString
+			if err := conn.QueryRowContext(ctx, q).Scan(&part); err != nil {
+				t.Fatalf("%s: %v", q, err)
+			}
+			out += part.String + "\n"
+		}
+		return out
+	}
+	before := snapshot()
+	if _, err := provider.UpTo(ctx, 12); err != nil {
+		t.Fatal(err)
+	}
+	if after := snapshot(); after != before {
+		t.Fatalf("data changed:\n%s\nwant\n%s", after, before)
+	}
+	var linked int
+	if err := conn.QueryRowContext(ctx, `SELECT COUNT(kratos_id) FROM users`).Scan(&linked); err != nil || linked != 0 {
+		t.Fatalf("linked users right after the migration = %d, %v", linked, err)
+	}
+	for _, q := range []string{`SELECT password_hash FROM users`, `SELECT 1 FROM sessions`, `SELECT 1 FROM oidc_flows`} {
+		if _, err := conn.ExecContext(ctx, q); err == nil {
+			t.Fatalf("%s still works", q)
+		}
+	}
+	if _, err := conn.ExecContext(ctx, `UPDATE users SET kratos_id = 'same'`); err == nil {
+		t.Fatal("two users can share an identity")
+	}
+	var violations int
+	if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_foreign_key_check`).Scan(&violations); err != nil || violations != 0 {
+		t.Fatalf("foreign key violations = %d, %v", violations, err)
+	}
+	if _, err := provider.Down(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if after := snapshot(); after != before {
+		t.Fatalf("Down changed data:\n%s\nwant\n%s", after, before)
+	}
+	if _, err := provider.Up(ctx); err != nil {
+		t.Fatal(err)
 	}
 }

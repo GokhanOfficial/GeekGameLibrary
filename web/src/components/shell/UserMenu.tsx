@@ -1,10 +1,9 @@
 import { Link } from '@tanstack/react-router'
-import { LogOut, Settings, ShieldCheck, Users } from 'lucide-react'
+import { KeyRound, LogOut, Settings, ShieldCheck, Users } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from '@tanstack/react-router'
-import { ApiError } from '@/api/client'
 import { useGroupRequests } from '@/api/groups'
-import { useLogout } from '@/api/queries'
+import { useAuthConfig, useLogout } from '@/api/queries'
 import type { Locale, Theme, User } from '@/api/types'
 import { Avatar } from '@/components/member/Avatar'
 import {
@@ -32,6 +31,7 @@ export function UserMenu({ user, children, className }: Props) {
   const logout = useLogout()
   const toast = useToast()
   const navigate = useNavigate()
+  const portalUrl = useAuthConfig().data?.portalSettingsUrl
   const pendingRequests = useGroupRequests().data?.length ?? 0
 
   return (
@@ -62,6 +62,14 @@ export function UserMenu({ user, children, className }: Props) {
             {t('menu.settings')}
           </Link>
         </DropdownMenuItem>
+        {portalUrl && (
+          <DropdownMenuItem asChild>
+            <a href={portalUrl} target="_blank" rel="noreferrer">
+              <KeyRound aria-hidden="true" />
+              {t('menu.account')}
+            </a>
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem asChild>
           <Link to="/groups">
             <Users aria-hidden="true" />
@@ -109,11 +117,7 @@ export function UserMenu({ user, children, className }: Props) {
           onSelect={() =>
             logout.mutate(undefined, {
               onSuccess: () => void navigate({ to: '/login' }),
-              onError: (error) => {
-                // A 401 already triggered the global sign-out handler.
-                if (error instanceof ApiError && error.status === 401) return
-                toast(t('user.logoutFailed'), 'error')
-              },
+              onError: () => toast(t('user.logoutFailed'), 'error'),
             })
           }
         >

@@ -29,7 +29,7 @@ function Notes({ id, hint, error }: { id: string; hint?: string; error?: string 
 }
 
 type FieldProps = Common & {
-  type?: 'text' | 'password' | 'number' | 'url' | 'search'
+  type?: 'text' | 'password' | 'number' | 'url' | 'search' | 'email'
   value: string
   onChange: (v: string) => void
   autoComplete?: string

@@ -25,7 +25,7 @@ func TestSourceHealthAndSnapshotIsolation(t *testing.T) {
 	if _, err := db.Migrate(t.Context(), conn); err != nil {
 		t.Fatal(err)
 	}
-	mustExec(t, conn, "INSERT INTO users (id, username, display_name, password_hash, role, password_changed_at, created_at) VALUES (1,'viewer','Viewer','unused','user',1,1)")
+	mustExec(t, conn, "INSERT INTO users (id, username, display_name, role, created_at) VALUES (1,'viewer','Viewer','user',1)")
 	mustExec(t, conn, "INSERT INTO games (id,title,sort_title,normalized_title,created_at) VALUES (11,'Different Game','Different Game','different game',1),(12,'Example Lunar','Example Lunar','example lunar',1),(13,'Other Platform','Other Platform','example lunar',1)")
 	mustExec(t, conn, "INSERT INTO store_products (store,store_product_id,title,game_id,created_at,updated_at) VALUES ('epic','space:item','Different Game',11,1,1),('gog','45','Example Lunar',12,1,1),('steam','46','Other Platform',13,1,1)")
 	now := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
@@ -167,7 +167,7 @@ func TestEpicTitleFallbackAndReadTimeResolution(t *testing.T) {
 	if _, err := db.Migrate(t.Context(), conn); err != nil {
 		t.Fatal(err)
 	}
-	mustExec(t, conn, "INSERT INTO users (id, username, display_name, password_hash, role, password_changed_at, created_at) VALUES (1,'alice','Alice','unused','user',1,1),(2,'bob','Bob','unused','user',1,1)")
+	mustExec(t, conn, "INSERT INTO users (id, username, display_name, role, created_at) VALUES (1,'alice','Alice','user',1),(2,'bob','Bob','user',1)")
 	mustExec(t, conn, "INSERT INTO groups (id, name, created_by, created_at) VALUES (1,'Friends',1,1)")
 	mustExec(t, conn, "INSERT INTO group_members (group_id, user_id, role, joined_at) VALUES (1,1,'owner',1),(1,2,'member',2)")
 	mustExec(t, conn, "INSERT INTO store_accounts (id, user_id, store, external_id, display_name, next_sync_at, created_at) VALUES (1,1,'epic','e-1','Alice',1,1),(2,2,'epic','e-2','Bob',1,1),(3,1,'steam','s-1','Alice',1,1)")

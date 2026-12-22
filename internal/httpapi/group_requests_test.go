@@ -5,19 +5,15 @@ package httpapi
 import (
 	"database/sql"
 	"testing"
+
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/kratos/kratostest"
 )
 
 func newLibraryWorld(t *testing.T) (*world, *sql.DB) {
 	t.Helper()
-	srv, conn := newTestServerOpts(t, testDist, "", testOpts{withLibrary: true})
-	admin := newClient(t, srv)
-	st, body, _ := admin.call("POST", "/api/v1/setup", map[string]string{
-		"username": "admin", "displayName": "Admin", "password": "password-123",
-	})
-	if st != 201 {
-		t.Fatalf("setup = %d %v", st, body)
-	}
-	return &world{t: t, srv: srv, admin: admin}, conn
+	k := kratostest.New(t)
+	srv, conn := newTestServerOpts(t, testDist, "", testOpts{withLibrary: true, kratos: k})
+	return &world{t: t, srv: srv, kratos: k, admin: newSignedIn(t, srv, k, adminIdentity())}, conn
 }
 
 func seedOwnedGame(t *testing.T, conn *sql.DB, ownerUserID int64, storeExtID, title string) {

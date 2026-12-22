@@ -2,7 +2,8 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
-import { defineConfig, type Plugin } from 'vite'
+import type { Plugin } from 'vite'
+import { defineConfig } from 'vitest/config'
 
 // Vite empties dist/ on every build, which would delete the tracked .gitkeep
 // that lets `go build` work before the frontend has been built.
@@ -30,9 +31,15 @@ export default defineConfig(({ mode }) => ({
   server: {
     proxy: {
       '/api': backend,
+      '/_auth': backend, // bundled Kratos, proxied by the backend
       '/img': backend,
       '/healthz': backend,
     },
+  },
+  test: {
+    environment: 'jsdom',
+    setupFiles: './src/test/setup.ts',
+    restoreMocks: true,
   },
   build: {
     outDir: 'dist',

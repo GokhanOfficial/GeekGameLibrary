@@ -15,8 +15,8 @@ import (
 // DefaultJanitorInterval is how often expired rows are purged.
 const DefaultJanitorInterval = time.Hour
 
-// Janitor periodically deletes expired sessions and pending_auth rows and
-// sweeps idle rate-limiter entries. Expired rows are already rejected on read;
+// Janitor periodically deletes expired pending_auth rows and sweeps idle
+// rate-limiter entries. Expired rows are already rejected on read;
 // this only keeps the tables small.
 type Janitor struct {
 	q       *sqlc.Queries
@@ -46,17 +46,9 @@ func (j *Janitor) WithLimiters(l ...*LoginLimiter) *Janitor {
 // RunOnce performs one cleanup pass.
 func (j *Janitor) RunOnce(ctx context.Context) error {
 	now := j.now().Unix()
-	sessions, err := j.q.DeleteExpiredSessions(ctx, now)
-	if err != nil {
-		return fmt.Errorf("auth: delete expired sessions: %w", err)
-	}
 	pending, err := j.q.DeleteExpiredPendingAuth(ctx, now)
 	if err != nil {
 		return fmt.Errorf("auth: delete expired pending auth: %w", err)
-	}
-	oidcFlows, err := j.q.DeleteExpiredOIDCFlows(ctx, now)
-	if err != nil {
-		return fmt.Errorf("auth: delete expired oidc flows: %w", err)
 	}
 	if j.limiter != nil {
 		j.limiter.Sweep()
@@ -64,8 +56,8 @@ func (j *Janitor) RunOnce(ctx context.Context) error {
 	for _, l := range j.extra {
 		l.Sweep()
 	}
-	if sessions > 0 || pending > 0 || oidcFlows > 0 {
-		j.log.InfoContext(ctx, "purged expired auth rows", "sessions", sessions, "pending_auth", pending, "oidc_flows", oidcFlows)
+	if pending > 0 {
+		j.log.InfoContext(ctx, "purged expired auth rows", "pending_auth", pending)
 	}
 	return nil
 }

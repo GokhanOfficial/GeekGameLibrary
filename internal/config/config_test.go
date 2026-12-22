@@ -208,21 +208,6 @@ func TestTrustCFConnectingIP(t *testing.T) {
 	}
 }
 
-func TestSetupTokenIsEnvOnlyAndRedacted(t *testing.T) {
-	key := newKey(t, 32)
-	cfg, err := Load(env(map[string]string{EnvMasterKey: key, EnvSetupToken: "  s3cret-setup-token  "}), Options{RequireMasterKey: true})
-	if err != nil || cfg.SetupToken != "s3cret-setup-token" {
-		t.Fatalf("SetupToken = %q, %v", cfg.SetupToken, err)
-	}
-	if strings.Contains(cfg.String(), "s3cret-setup-token") {
-		t.Fatal("Config.String leaks the setup token")
-	}
-	cfg, _ = Load(env(map[string]string{EnvMasterKey: key}), Options{RequireMasterKey: true})
-	if cfg.SetupToken != "" {
-		t.Fatalf("default SetupToken = %q", cfg.SetupToken)
-	}
-}
-
 func TestProxyWarning(t *testing.T) {
 	key := newKey(t, 32)
 	load := func(m map[string]string) Config {

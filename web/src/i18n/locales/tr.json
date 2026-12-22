@@ -396,28 +396,39 @@
     "displayName": "Görünen ad",
     "displayNameHint": "Arkadaşların bunu görür. Boş bırakırsan kullanıcı adın kullanılır.",
     "password": "Parola",
-    "or": "veya"
-  },
-  "setup": {
-    "title": "Hoş geldin",
-    "lead": "İlk hesabı oluştur. Bu hesap bu sunucunun yöneticisi olur.",
-    "submit": "Hesap oluştur",
-    "creating": "Oluşturuluyor…",
-    "token": "Kurulum anahtarı",
-    "tokenHint": "Sunucu yöneticisi bu sunucuda GGL_SETUP_TOKEN ayarlamış; değeri oradan kopyala.",
-    "oidcSubmit": "{{provider}} ile devam et",
-    "oidcTokenHint": "Giriş yaptıktan sonra kurulum anahtarı istenecek.",
-    "oidcTitle": "Yönetici erişimini al",
-    "oidcLead": "Bu kimlikle ilk yönetici hesabını oluşturmak için kurulum anahtarını gir.",
-    "oidcConfirm": "Anahtarı doğrula ve giriş yap",
-    "oidcRetry": "Girişi yeniden başlat"
+    "email": "E-posta"
   },
   "login": {
     "title": "Giriş yap",
     "lead": "Senin ve arkadaşlarının kütüphaneleri tek bir yerde.",
     "submit": "Giriş yap",
     "submitting": "Giriş yapılıyor…",
-    "oidcSubmit": "{{provider}} ile giriş yap"
+    "methods": "Giriş yöntemi",
+    "confirm": "Onayla",
+    "otherAccount": "Başka hesap kullan",
+    "refusedTitle": "Bu hesabı kullanamazsın",
+    "unavailableTitle": "Şu anda kullanılamıyor",
+    "passkey": {
+      "tab": "Passkey",
+      "hint": "Parmak izin, yüzün, ekran kilidin veya güvenlik anahtarınla giriş yap.",
+      "submit": "Passkey ile giriş yap"
+    },
+    "password": {
+      "tab": "Parola",
+      "identifier": "Kullanıcı adı veya e-posta"
+    },
+    "second": {
+      "title": "Bir adım daha",
+      "lead": "Hesabın iki adımlı doğrulamayla korunuyor.",
+      "totp": "Doğrulama kodu",
+      "totpHint": "Doğrulama uygulamandaki 6 haneli kod.",
+      "recovery": "Kurtarma kodu",
+      "recoveryHint": "Kaydettiğin kodlardan biri. Her kod bir kez kullanılır.",
+      "submit": "Doğrula",
+      "useRecovery": "Kurtarma kodu kullan",
+      "useTotp": "Doğrulama uygulamasını kullan",
+      "unsupported": "Bu hesap, bu sayfanın desteklemediği bir ikinci adım kullanıyor. Önce hesap portalından giriş yap."
+    }
   },
   "invite": {
     "checking": "Davet kontrol ediliyor…",
@@ -436,22 +447,15 @@
     "signup": "Hesap oluştur",
     "signupJoin": "Hesap oluştur ve katıl",
     "creating": "Oluşturuluyor…",
-    "haveAccount": "Zaten hesabın var mı?"
+    "haveAccount": "Zaten hesabın var mı?",
+    "signInTitle": "Devam etmek için giriş yap",
+    "signInLead": "Bu sitedeki hesapları yönetici oluşturur. Hesabın varsa giriş yap.",
+    "signInGroupLead": "Daveti kabul etmek için giriş yap. Bu sitedeki hesapları yönetici oluşturur."
   },
   "errors": {
-    "invalid_credentials": "Kullanıcı adı ya da parola yanlış.",
     "local_login_disabled": "Bu sunucuda yerel giriş kapalı. Tek oturum açma (SSO) kullan.",
-    "password_not_set": "Bu hesap SSO ile giriş yapıyor, yerel parolası yok.",
-    "oidc_provider_error": "Kimlik sağlayıcıda giriş iptal edildi veya reddedildi.",
-    "oidc_provider_unavailable": "Kimlik sağlayıcıya ulaşılamadı. Birazdan tekrar dene.",
-    "oidc_callback_failed": "Tek oturum açma başarısız oldu. Lütfen tekrar giriş yap.",
-    "oidc_account_disabled": "Hesabın devre dışı bırakılmış.",
-    "oidc_registration_disabled": "Bu sunucuda SSO ile yeni hesap açma kapalı.",
-    "oidc_setup_expired": "Giriş oturumunun süresi doldu. Yeniden başla.",
     "unauthenticated": "Devam etmek için lütfen giriş yap.",
     "rate_limited": "Çok fazla deneme yaptın. Birkaç dakika sonra tekrar dene.",
-    "already_set_up": "Bu sunucu zaten kurulu. Mevcut hesabınla giriş yapabilirsin.",
-    "setup_token_invalid": "Kurulum anahtarı eksik ya da yanlış.",
     "server_busy": "Sunucu şu anda meşgul. Birazdan tekrar dene.",
     "unknown": "Bir şeyler ters gitti. Lütfen tekrar dene.",
     "network": "Sunucuya ulaşılamadı. Bağlantını kontrol edip tekrar dene.",
@@ -461,7 +465,6 @@
     "csrf_invalid": "Oturumun güncelliğini yitirmiş görünüyor. Sayfayı yenileyip tekrar dene.",
     "cross_origin": "İstek engellendi. Sayfayı yenileyip tekrar dene.",
     "username_taken": "Bu kullanıcı adı zaten alınmış.",
-    "current_password_invalid": "Mevcut parolan doğru değil.",
     "password_too_short": "Parola en az 10 karakter olmalı.",
     "password_too_long": "Parola en fazla 256 bayt olabilir.",
     "password_invalid": "Parola izin verilmeyen karakterler içeriyor.",
@@ -488,7 +491,6 @@
     "last_admin": "Son yöneticiyi kaldıramazsın. Önce başka birini yönetici yap.",
     "cannot_disable_self": "Kendi hesabını devre dışı bırakamazsın.",
     "cannot_delete_self": "Kendi hesabını silemezsin.",
-    "role_invalid": "Bu rol geçerli değil.",
     "unknown_setting": "Böyle bir ayar bulunamadı.",
     "setting_invalid": "Bu değer bu ayar için geçerli değil.",
     "setting_locked": "Bu ayar sunucu yapılandırmasında sabitlenmiş, burada değiştirilemez.",
@@ -504,7 +506,25 @@
     "invalid_input": "Bu giriş değeri kullanılamadı. Mağaza sayfasından tekrar kopyala.",
     "upstream_error": "Mağazaya ulaşılamadı ya da beklenmedik bir yanıt alındı. Tekrar dene.",
     "merge_invalid": "Bir hedef oyun ve ona birleştirilecek en az bir başka oyun seç.",
-    "limit_invalid": "Bu sayfa boyutu geçerli değil."
+    "limit_invalid": "Bu sayfa boyutu geçerli değil.",
+    "sign_in_failed": "Giriş yapılamadı. Lütfen tekrar dene.",
+    "flow_expired": "Formun süresi dolmuştu, yenilendi. Lütfen tekrar dene.",
+    "auth_unavailable": "Giriş servisine ulaşılamıyor. Birazdan tekrar dene.",
+    "account_disabled": "Bu hesap devre dışı.",
+    "account_link_conflict": "Girişin birden fazla mevcut hesapla eşleşiyor. Yöneticiden hesabını bağlamasını iste.",
+    "second_factor_required": "Önce iki adımlı doğrulamayı tamamla.",
+    "session_not_received": "Giriş yaptın ama oturum bu siteye ulaşmadı. Yöneticinin giriş servisindeki çerez alan adını kontrol etmesi gerekiyor.",
+    "session_inactive": "Oturumun sona erdi. Yeniden giriş yap.",
+    "session_refresh_required": "Önce sen olduğunu onayla.",
+    "session_already_available": "Zaten giriş yaptın. Sayfayı yenile.",
+    "passkey_cancelled": "Passkey penceresi kapatıldı ya da süresi doldu.",
+    "passkey_exists": "Bu cihazda hesabın için zaten bir passkey var.",
+    "passkey_failed": "Bu cihaz burada passkey kullanamadı. Parolanı dene.",
+    "email_invalid": "Geçerli bir e-posta adresi gir.",
+    "account_exists": "Bu e-posta veya kullanıcı adıyla bir hesap zaten var.",
+    "password_rejected": "Bu parolaya izin verilmiyor. Başka bir parola seç.",
+    "registration_disabled": "Burada yeni hesap oluşturulamıyor.",
+    "registration_rejected": "Bu bilgiler kabul edilmedi. Kontrol edip tekrar dene."
   },
   "notFound": {
     "title": "Sayfa bulunamadı",
@@ -535,7 +555,8 @@
   "menu": {
     "settings": "Ayarlar",
     "groups": "Gruplar",
-    "admin": "Yönetim"
+    "admin": "Yönetim",
+    "account": "Hesap & Passkey Ayarları"
   },
   "invites": {
     "uses": "Kullanım sayısı",
@@ -694,28 +715,68 @@
       "hideObscureOn": "Az bilinen oyunlar artık varsayılan olarak gizlenecek.",
       "hideObscureOff": "Az bilinen oyunlar artık varsayılan olarak gösterilecek."
     },
-    "password": {
-      "title": "Parola",
-      "lead": "Parolanı değiştirdiğinde diğer tüm cihazlardaki oturumların kapatılır.",
-      "current": "Mevcut parola",
-      "new": "Yeni parola",
-      "confirm": "Yeni parolayı tekrarla",
-      "hint": "En az {{count}} karakter.",
-      "mismatch": "Parolalar eşleşmiyor.",
-      "submit": "Parolayı değiştir",
-      "changed": "Parola değiştirildi. Diğer oturumların kapatıldı."
-    },
     "sessions": {
       "title": "Etkin oturumlar",
-      "lead": "Oturumunun açık olduğu cihazlar. Tanımadığın oturumları iptal et.",
+      "lead": "Giriş yaptığın cihazlar. Tanımadıklarının oturumunu kapat.",
       "error": "Oturumlar yüklenemedi. Sayfayı yenileyip tekrar dene.",
       "current": "Bu cihaz",
       "browserOn": "{{os}} üzerinde {{browser}}",
       "unknownDevice": "Bilinmeyen cihaz",
-      "lastSeen": "Son etkinlik: {{when}}",
       "signedIn": "Giriş: {{date}}",
       "revoke": "İptal et",
-      "revoked": "Oturum iptal edildi."
+      "revoked": "Oturum iptal edildi.",
+      "revokeAll": "Diğer tümünü kapat",
+      "allRevoked": "Diğer oturumların kapatıldı."
+    },
+    "security": {
+      "title": "Giriş güvenliği",
+      "portalLead": "Parolanı, passkey'lerini ve iki adımlı doğrulamayı hesap portalından yönetirsin.",
+      "error": "Güvenlik ayarları yüklenemedi. Sayfayı yenileyip tekrar dene.",
+      "confirmTitle": "Sen olduğunu onayla",
+      "confirmLead": "Güvenlik değişiklikleri için yakın zamanda giriş yapmış olman gerekir."
+    },
+    "passkeys": {
+      "title": "Passkey'ler",
+      "lead": "Parola yerine parmak izin, yüzün veya ekran kilidinle giriş yap.",
+      "unnamed": "Passkey",
+      "added": "Eklenme: {{date}}",
+      "add": "Passkey ekle",
+      "created": "Passkey eklendi.",
+      "remove": "Kaldır",
+      "removed": "Passkey kaldırıldı.",
+      "unsupported": "Bu tarayıcı veya bağlantı passkey desteklemiyor. HTTPS gerekir."
+    },
+    "password": {
+      "title": "Parola",
+      "lead": "Giriş için yeni bir parola belirle.",
+      "new": "Yeni parola",
+      "confirm": "Yeni parola (tekrar)",
+      "mismatch": "Parolalar eşleşmiyor.",
+      "submit": "Parolayı değiştir",
+      "changed": "Parola değiştirildi."
+    },
+    "totp": {
+      "title": "Doğrulama uygulaması",
+      "lead": "Giriş yaparken telefonundaki uygulamadan bir kod istensin.",
+      "on": "Açık",
+      "qrAlt": "Doğrulama uygulaman için QR kodu",
+      "secret": "Ya da bu anahtarı elle gir",
+      "add": "Aç",
+      "enabled": "İki adımlı doğrulama açık. Kurtarma kodları da oluştur.",
+      "remove": "Kapat",
+      "disabled": "İki adımlı doğrulama kapalı."
+    },
+    "recovery": {
+      "title": "Kurtarma kodları",
+      "lead": "Doğrulama uygulamana ulaşamadığında giriş yapmak için tek kullanımlık kodlar.",
+      "create": "Kurtarma kodu oluştur",
+      "regenerate": "Yeni kodlar oluştur",
+      "reveal": "Kodları göster",
+      "disable": "Kapat",
+      "copy": "Tüm kodlar",
+      "confirm": "Kodları kaydettim",
+      "saved": "Kurtarma kodları etkin.",
+      "disabled": "Kurtarma kodları kapalı."
     }
   },
   "admin": {
@@ -730,7 +791,7 @@
     },
     "users": {
       "title": "Kullanıcılar",
-      "lead": "Bu sunucuda hesabı olan herkes.",
+      "lead": "Buraya giriş yapmış herkes. Kimin yönetici olduğuna giriş servisi karar verir.",
       "error": "Kullanıcılar yüklenemedi. Sayfayı yenileyip tekrar dene.",
       "role": {
         "admin": "Yönetici"
@@ -740,23 +801,19 @@
       "groups_other": "{{count}} grup",
       "joined": "{{date}} tarihinde katıldı",
       "invitedBy": "Davet eden: {{name}}",
-      "makeAdmin": "Yönetici yap",
-      "makeUser": "Normal kullanıcı yap",
-      "promoted": "{{name}} artık yönetici.",
-      "demoted": "{{name}} artık normal kullanıcı.",
       "disable": "Devre dışı bırak",
       "enable": "Etkinleştir",
-      "disabledToast": "{{name}} devre dışı bırakıldı ve oturumları kapatıldı.",
+      "disabledToast": "{{name}} devre dışı bırakıldı.",
       "enabledToast": "{{name}} yeniden giriş yapabilir.",
       "delete": "Sil",
       "deletedToast": "{{name}} silindi.",
       "disableConfirm": {
         "title": "{{name}} devre dışı bırakılsın mı?",
-        "body": "Tüm cihazlardaki oturumları kapatılır ve yeniden etkinleştirene kadar giriş yapamaz. Verileri korunur."
+        "body": "Hesabı yeniden etkinleştirene kadar bu siteyi kullanamaz. Verileri korunur."
       },
       "deleteConfirm": {
         "title": "{{name}} silinsin mi?",
-        "body": "Bu işlem hesabı, mağaza oturumlarını ve oyun sahipliği verilerini hemen siler. Sahibi olduğu gruplar en eski üyeye devredilir; grupta başka kimse yoksa silinir."
+        "body": "Bu işlem kullanıcıyı, mağaza oturumlarını ve oyun sahipliği verilerini hemen siler. Sahibi olduğu gruplar en eski üyeye devredilir; grupta başka kimse yoksa silinir. Giriş hesabı silinmez: yeniden giriş yaparsa boş bir kütüphaneyle baştan başlar. Dışarıda tutmak için bunun yerine devre dışı bırak."
       }
     },
     "invites": {
@@ -998,5 +1055,27 @@
       "noEnd": "{{title}} {{at}} ücretsiz",
       "seeAll": "Tümünü gör"
     }
+  },
+  "session": {
+    "ended": "Oturumun sona erdi. Devam etmek için yeniden giriş yap.",
+    "unreachable": "Sunucuya ulaşılamıyor. Gördüklerin güncel olmayabilir."
+  },
+  "kratos": {
+    "unknown": "İşlem yapılamadı. Bilgilerini kontrol edip tekrar dene.",
+    "4000001": "Kabul edilmedi. Lütfen tekrar dene.",
+    "4000002": "Tüm alanları doldur.",
+    "4000005": "Bu parolaya izin verilmiyor. Başka bir parola seç.",
+    "4000006": "Kullanıcı adı, e-posta veya parola hatalı.",
+    "4000007": "Bu bilgilerle bir hesap zaten var.",
+    "4000008": "Kod hatalı. Cihazının saatini kontrol edip tekrar dene.",
+    "4000010": "Giriş yapmadan önce e-posta adresini doğrula.",
+    "4000012": "Bu kurtarma kodu daha önce kullanılmış.",
+    "4000015": "Bu passkey hiçbir hesaba ait değil.",
+    "4000016": "Kurtarma kodu hatalı.",
+    "4000031": "Parola, kullanıcı adına veya e-postana çok benziyor.",
+    "4000032": "Parola en az {{min}} karakter olmalı.",
+    "4000033": "Parola çok uzun.",
+    "4000034": "Bu parola bir veri sızıntısında görülmüş. Başka bir parola seç.",
+    "4000037": "Bu passkey hiçbir hesaba ait değil."
   }
 }

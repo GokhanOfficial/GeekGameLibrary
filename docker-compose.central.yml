@@ -1,0 +1,29 @@
+# GeekGameLibrary signed in through a central Ory Kratos you already run.
+#
+#   cp .env.example .env    # then set the KRATOS_* and ADMIN_* values
+#   docker compose -f docker-compose.central.yml up -d
+#
+# See docs/deployment.md for what the central Kratos must allow (cookie domain,
+# CORS and passkey origins).
+services:
+  ggl:
+    image: ghcr.io/gokhanofficial/geekgamelibrary:latest
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      KRATOS_PUBLIC_URL: ${KRATOS_PUBLIC_URL:?for example https://id.example.com}
+      KRATOS_INTERNAL_URL: ${KRATOS_INTERNAL_URL:?for example http://ory-kratos:4433}
+    volumes:
+      - ggl-data:/data
+    networks: [default, kratos]
+    ports:
+      - "127.0.0.1:8080:8080"
+
+networks:
+  # The Docker network the central Kratos is attached to.
+  kratos:
+    external: true
+    name: ${KRATOS_NETWORK:-kratos}
+
+volumes:
+  ggl-data:

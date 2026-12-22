@@ -3,241 +3,169 @@
 package httpapi
 
 import (
-	"bytes"
-	"encoding/json"
-	"io"
 	"net/http"
-	"net/http/cookiejar"
-	"net/http/httptest"
-	"net/url"
-	"strconv"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/auth"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/kratos"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/kratos/kratostest"
 )
 
-type client struct {
-	t    *testing.T
-	base string
-	hc   *http.Client
-}
-
-func newClient(t *testing.T, srv *httptest.Server) *client {
-	t.Helper()
-	jar, _ := cookiejar.New(nil)
-	return &client{t: t, base: srv.URL, hc: &http.Client{Jar: jar}}
-}
-
-func (c *client) cookie(name string) string {
-	u, _ := url.Parse(c.base)
-	for _, ck := range c.hc.Jar.Cookies(u) {
-		if ck.Name == name {
-			return ck.Value
-		}
-	}
-	return ""
-}
-
-// call sends a JSON request; unsafe methods echo the CSRF cookie unless
-// noCSRF is set.
-func (c *client) call(method, path string, body any, hdr ...string) (int, map[string]any, http.Header) {
-	c.t.Helper()
-	var rd io.Reader
-	if body != nil {
-		if s, ok := body.(string); ok {
-			rd = strings.NewReader(s)
-		} else {
-			b, _ := json.Marshal(body)
-			rd = bytes.NewReader(b)
-		}
-	}
-	req, _ := http.NewRequest(method, c.base+path, rd)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	if tok := c.cookie(auth.CSRFCookie); tok != "" {
-		req.Header.Set(auth.CSRFHeader, tok)
-	}
-	for i := 0; i+1 < len(hdr); i += 2 {
-		if hdr[i+1] == "" {
-			req.Header.Del(hdr[i])
-		} else {
-			req.Header.Set(hdr[i], hdr[i+1])
-		}
-	}
-	resp, err := c.hc.Do(req)
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
-	var out map[string]any
-	if len(bytes.TrimSpace(raw)) > 0 {
-		if err := json.Unmarshal(raw, &out); err != nil {
-			c.t.Fatalf("%s %s: non-JSON body %q", method, path, raw)
-		}
-	}
-	return resp.StatusCode, out, resp.Header
-}
-
-func errCode(m map[string]any) string {
-	e, _ := m["error"].(map[string]any)
-	s, _ := e["code"].(string)
-	return s
-}
-
-func TestAuthFlow(t *testing.T) {
-	srv, _ := newTestServerWith(t, testDist, "")
-	c := newClient(t, srv)
-
-	st, body, _ := c.call("GET", "/api/v1/setup/status", nil)
-	if st != 200 || body["needsSetup"] != true {
-		t.Fatalf("setup status = %d %v", st, body)
-	}
-	st, body, _ = c.call("GET", "/api/v1/auth/me", nil)
+func TestSignInAndLogout(t *testing.T) {
+	w := newWorld(t)
+	c := newClient(t, w.srv)
+	st, body, _ := c.call("GET", "/api/v1/auth/me", nil)
 	if st != 401 || errCode(body) != "unauthenticated" {
 		t.Fatalf("anonymous me = %d %v", st, body)
 	}
-
-	st, body, _ = c.call("POST", "/api/v1/setup", map[string]string{"username": "admin", "displayName": "Admin", "password": "short"})
-	if st != 400 || errCode(body) != "password_too_short" {
-		t.Fatalf("weak setup = %d %v", st, body)
+	if st, body, _ = c.signIn("admin", testPassword); st != 200 {
+		t.Fatalf("sign in = %d %v", st, body)
 	}
-	st, body, _ = c.call("POST", "/api/v1/setup", map[string]string{"username": "admin", "displayName": "Admin", "password": "password-123"})
-	if st != 201 {
-		t.Fatalf("setup = %d %v", st, body)
-	}
-	user := body["user"].(map[string]any)
-	if user["role"] != "admin" || user["username"] != "admin" || body["csrfToken"] != c.cookie(auth.CSRFCookie) {
-		t.Fatalf("setup body = %v", body)
-	}
-	if _, leaked := user["passwordHash"]; leaked {
-		t.Fatal("password hash leaked")
-	}
-	st, body, _ = c.call("GET", "/api/v1/setup/status", nil)
-	if st != 200 || body["needsSetup"] != false {
-		t.Fatalf("status after setup = %v", body)
-	}
-	other := newClient(t, srv)
-	st, body, _ = other.call("POST", "/api/v1/setup", map[string]string{"username": "evil", "displayName": "E", "password": "password-123"})
-	if st != 409 || errCode(body) != "already_set_up" {
-		t.Fatalf("second setup = %d %v", st, body)
-	}
-
 	st, body, _ = c.call("GET", "/api/v1/auth/me", nil)
-	if st != 200 || body["user"].(map[string]any)["displayName"] != "Admin" || body["csrfToken"] == "" {
+	user, _ := body["user"].(map[string]any)
+	if st != 200 || user["username"] != "admin" || user["role"] != "admin" || body["csrfToken"] == "" {
 		t.Fatalf("me = %d %v", st, body)
 	}
-
-	// Unsafe request without the CSRF header is refused.
-	st, body, _ = c.call("POST", "/api/v1/auth/logout", nil, auth.CSRFHeader, "")
-	if st != 403 || errCode(body) != "csrf_invalid" {
-		t.Fatalf("logout without csrf = %d %v", st, body)
+	if other := w.admin.csrfToken(); other == body["csrfToken"] {
+		t.Fatal("two sessions share a CSRF token")
 	}
-	st, _, _ = c.call("POST", "/api/v1/auth/logout", nil)
-	if st != 204 {
+
+	// Unsafe requests without the token, or with another session's, are refused.
+	for _, tok := range []string{"", w.admin.csrfToken()} {
+		st, body, _ = c.call("POST", "/api/v1/auth/logout", nil, auth.CSRFHeader, tok)
+		if st != 403 || errCode(body) != "csrf_invalid" {
+			t.Fatalf("logout with token %q = %d %v", tok, st, body)
+		}
+	}
+
+	// Logging out works at once, although the whoami answer is still cached and
+	// Kratos has not ended the session yet.
+	if st, _, _ = c.call("POST", "/api/v1/auth/logout", nil); st != 204 {
 		t.Fatalf("logout = %d", st)
 	}
 	if st, _, _ = c.call("GET", "/api/v1/auth/me", nil); st != 401 {
 		t.Fatalf("me after logout = %d", st)
 	}
-
-	// Wrong passwords until the username is locked.
-	var hdr http.Header
-	for i := range 10 {
-		st, body, hdr = c.call("POST", "/api/v1/auth/login", map[string]string{"username": "admin", "password": "wrong-password"})
-		if st == 429 {
-			break
-		}
-		if st != 401 || errCode(body) != "invalid_credentials" {
-			t.Fatalf("attempt %d = %d %v", i, st, body)
-		}
+	if st, _, _ = w.admin.call("GET", "/api/v1/auth/me", nil); st != 200 {
+		t.Fatalf("another session of the same user = %d, want untouched", st)
 	}
-	if st != 429 || errCode(body) != "rate_limited" {
-		t.Fatalf("expected 429, got %d %v", st, body)
-	}
-	if ra, err := strconv.Atoi(hdr.Get("Retry-After")); err != nil || ra < 1 {
-		t.Fatalf("Retry-After = %q", hdr.Get("Retry-After"))
+	if st, _, _ = c.call("GET", "/_auth/self-service/logout?token=t", nil); st != 204 || c.cookie(kratos.SessionCookie) != "" {
+		t.Fatalf("kratos logout = %d, cookie %q", st, c.cookie(kratos.SessionCookie))
 	}
 }
 
-func TestLoginPasswordChangeAndSessions(t *testing.T) {
-	srv, _ := newTestServerWith(t, testDist, "")
-	a := newClient(t, srv)
-	if st, _, _ := a.call("POST", "/api/v1/setup", map[string]string{"username": "admin", "displayName": "Admin", "password": "password-123"}); st != 201 {
-		t.Fatal("setup failed")
-	}
-	b := newClient(t, srv)
-	st, body, _ := b.call("POST", "/api/v1/auth/login", map[string]string{"username": "ADMIN", "password": "password-123"})
-	if st != 200 || body["csrfToken"] == "" {
-		t.Fatalf("login = %d %v", st, body)
-	}
+func TestSessionStatesHaveTheirOwnCodes(t *testing.T) {
+	k := kratostest.New(t)
+	srv, _ := newTestServerOpts(t, testDist, "", testOpts{kratos: k})
+	bob := k.AddIdentity(kratostest.Identity{Username: "bob", Email: "bob@example.com"})
 
-	st, body, _ = a.call("GET", "/api/v1/auth/sessions", nil)
-	list, _ := body["sessions"].([]any)
-	if st != 200 || len(list) != 2 {
-		t.Fatalf("sessions = %d %v", st, body)
+	get := func(cookie string) (int, string) {
+		t.Helper()
+		c := newClient(t, srv)
+		c.useSession(cookie)
+		st, body, _ := c.call("GET", "/api/v1/auth/me", nil)
+		return st, errCode(body)
 	}
-	currents := 0
-	var otherID float64
-	for _, s := range list {
-		m := s.(map[string]any)
-		if m["current"] == true {
-			currents++
-		} else {
-			otherID = m["id"].(float64)
-		}
+	if st, code := get("no-such-session"); st != 401 || code != "unauthenticated" {
+		t.Fatalf("unknown session = %d %s", st, code)
 	}
-	if currents != 1 {
-		t.Fatalf("exactly one session must be current: %v", list)
+	inactive := k.SignIn(bob)
+	k.Revoke(inactive)
+	if st, code := get(inactive); st != 401 || code != "unauthenticated" {
+		t.Fatalf("inactive session = %d %s", st, code)
 	}
+	half := k.SignIn(bob)
+	k.UpdateSession(half, func(s *kratostest.Session) { s.NeedsSecondFactor = true })
+	if st, code := get(half); st != 403 || code != "second_factor_required" {
+		t.Fatalf("first factor only = %d %s", st, code)
+	}
+	good := k.SignIn(bob)
+	k.SetDown(true)
+	if st, code := get(good); st != 503 || code != "auth_unavailable" {
+		t.Fatalf("kratos down = %d %s, want 503 so nobody is signed out", st, code)
+	}
+	k.SetDown(false)
+	if st, _ := get(good); st != 200 {
+		t.Fatalf("kratos back = %d", st)
+	}
+	off := k.AddIdentity(kratostest.Identity{Username: "off", Email: "off@example.com", State: "inactive"})
+	if st, code := get(k.SignIn(off)); st != 401 || code != "unauthenticated" {
+		t.Fatalf("inactive identity = %d %s", st, code)
+	}
+}
 
-	st, body, _ = a.call("POST", "/api/v1/auth/password", map[string]string{"currentPassword": "nope-nope-nope", "newPassword": "new-password-456"})
-	if st != 400 || errCode(body) != "current_password_invalid" {
-		t.Fatalf("wrong current = %d %v", st, body)
-	}
-	st, _, _ = a.call("POST", "/api/v1/auth/password", map[string]string{"currentPassword": "password-123", "newPassword": "new-password-456"})
-	if st != 204 {
-		t.Fatalf("password change = %d", st)
-	}
-	if st, _, _ = b.call("GET", "/api/v1/auth/me", nil); st != 401 {
-		t.Fatalf("other session after password change = %d", st)
-	}
-	if st, _, _ = a.call("GET", "/api/v1/auth/me", nil); st != 200 {
-		t.Fatalf("current session after password change = %d", st)
-	}
-	if st, _, _ = a.call("DELETE", "/api/v1/auth/sessions/"+strconv.Itoa(int(otherID)), nil); st != 404 {
-		t.Fatalf("deleting a revoked session = %d", st)
-	}
-
-	// Log in again with the new password and revoke that session from a.
-	st, body, _ = b.call("POST", "/api/v1/auth/login", map[string]string{"username": "admin", "password": "new-password-456"})
-	if st != 200 {
-		t.Fatalf("login with new password = %d %v", st, body)
-	}
-	_, body, _ = a.call("GET", "/api/v1/auth/sessions", nil)
-	for _, s := range body["sessions"].([]any) {
-		m := s.(map[string]any)
-		if m["current"] != true {
-			if st, _, _ := a.call("DELETE", "/api/v1/auth/sessions/"+strconv.Itoa(int(m["id"].(float64))), nil); st != 204 {
-				t.Fatalf("delete session = %d", st)
+func TestAuthConfig(t *testing.T) {
+	for name, tc := range map[string]struct {
+		opts       testOpts
+		url        string
+		portal     any
+		signup     bool
+		connectSrc string
+	}{
+		"bundled": {testOpts{}, "/_auth", nil, true, "connect-src 'self';"},
+		"central": {testOpts{central: true, portalURL: "https://auth.example.com/settings"}, "https://id.example.com", "https://auth.example.com/settings", false, "connect-src 'self' https://id.example.com;"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, _ := newTestServerOpts(t, testDist, "", tc.opts)
+			st, body, hdr := newClient(t, srv).call("GET", "/api/v1/auth/config", nil)
+			if st != 200 || body["kratosPublicUrl"] != tc.url || body["portalSettingsUrl"] != tc.portal || body["inviteSignup"] != tc.signup {
+				t.Fatalf("config = %d %v", st, body)
 			}
+			if hdr.Get("Cache-Control") != "no-store" {
+				t.Fatalf("Cache-Control = %q", hdr.Get("Cache-Control"))
+			}
+			if strings.Contains(toJSON(body), "127.0.0.1") {
+				t.Fatalf("internal URL leaked: %v", body)
+			}
+			resp, _ := get(t, srv.URL+"/")
+			if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, tc.connectSrc) {
+				t.Fatalf("CSP = %q, want %q", csp, tc.connectSrc)
+			}
+		})
+	}
+}
+
+func TestRemovedAuthRoutesAreGone(t *testing.T) {
+	w := newWorld(t)
+	for _, r := range [][2]string{
+		{"GET", "/api/v1/setup/status"}, {"POST", "/api/v1/setup"}, {"POST", "/api/v1/auth/login"},
+		{"POST", "/api/v1/auth/password"}, {"GET", "/api/v1/auth/sessions"},
+		{"GET", "/api/v1/auth/oidc/login"}, {"GET", "/api/v1/auth/oidc/callback"},
+	} {
+		if st, _, _ := w.admin.call(r[0], r[1], nil); st != 404 {
+			t.Errorf("%s %s = %d, want 404", r[0], r[1], st)
 		}
 	}
-	if st, _, _ = b.call("GET", "/api/v1/auth/me", nil); st != 401 {
-		t.Fatalf("revoked session still valid: %d", st)
+}
+
+func TestCrossOriginRequestsRejected(t *testing.T) {
+	w := newWorld(t)
+	c := newClient(t, w.srv)
+	login := map[string]string{"method": "password", "identifier": "admin", "password": testPassword}
+	for _, h := range [][2]string{{"Sec-Fetch-Site", "cross-site"}, {"Origin", "https://evil.example.net"}} {
+		st, body, _ := c.call("POST", "/_auth/self-service/login?flow=f", login, h[0], h[1])
+		if st != 403 || errCode(body) != "cross_origin" {
+			t.Fatalf("login with %s = %d %v", h[0], st, body)
+		}
+		// Admin mutations need the right origin even with a valid CSRF token.
+		st, body, _ = w.admin.call("POST", "/api/v1/admin/invites", map[string]int{"maxUses": 1, "expiresInHours": 1}, h[0], h[1])
+		if st != 403 || errCode(body) != "cross_origin" {
+			t.Fatalf("admin mutation with %s = %d %v", h[0], st, body)
+		}
 	}
-	if st, _, _ = a.call("DELETE", "/api/v1/auth/sessions/abc", nil); st != 404 {
-		t.Fatalf("bad session id = %d", st)
+}
+
+func TestSessionCookieIsNeverSetByTheApp(t *testing.T) {
+	w := newWorld(t)
+	_, _, hdr := w.admin.call("PATCH", "/api/v1/me", map[string]string{"theme": "dark"})
+	if c := (&http.Response{Header: hdr}).Cookies(); len(c) != 0 {
+		t.Fatalf("app set cookies: %v", c)
 	}
 }
 
 func TestPatchMe(t *testing.T) {
-	srv, _ := newTestServerWith(t, testDist, "")
-	c := newClient(t, srv)
-	c.call("POST", "/api/v1/setup", map[string]string{"username": "admin", "displayName": "Admin", "password": "password-123"})
+	c := newWorld(t).admin
 
 	st, body, _ := c.call("PATCH", "/api/v1/me", map[string]any{"displayName": "Boss", "locale": "tr", "theme": "dark", "avatarHue": 120})
 	u, _ := body["user"].(map[string]any)
@@ -284,59 +212,6 @@ func TestPatchMe(t *testing.T) {
 	st, body, _ = c.call("PATCH", "/api/v1/me", `{}`, "Content-Type", "text/plain")
 	if st != 415 {
 		t.Fatalf("text/plain = %d %v", st, body)
-	}
-}
-
-func TestCrossOriginLoginRejected(t *testing.T) {
-	srv, _ := newTestServerWith(t, testDist, "")
-	c := newClient(t, srv)
-	st, body, _ := c.call("POST", "/api/v1/setup", map[string]string{"username": "admin", "displayName": "Admin", "password": "password-123"},
-		"Sec-Fetch-Site", "cross-site")
-	if st != 403 || errCode(body) != "cross_origin" {
-		t.Fatalf("cross-site setup = %d %v", st, body)
-	}
-	st, _, _ = c.call("POST", "/api/v1/auth/login", map[string]string{"username": "admin", "password": "password-123"},
-		"Origin", "https://evil.example.net")
-	if st != 403 {
-		t.Fatalf("foreign-origin login = %d", st)
-	}
-}
-
-func TestConcurrentSetupHTTP(t *testing.T) {
-	srv, conn := newTestServerWith(t, testDist, "")
-	var wg sync.WaitGroup
-	codes := make([]int, 6)
-	for i := range codes {
-		wg.Go(func() {
-			c := newClient(t, srv)
-			codes[i], _, _ = c.call("POST", "/api/v1/setup", map[string]string{
-				"username": "admin" + strconv.Itoa(i), "displayName": "A", "password": "password-123",
-			})
-		})
-	}
-	wg.Wait()
-	created := 0
-	for _, c := range codes {
-		switch c {
-		case 201:
-			created++
-		case 409:
-		default:
-			t.Fatalf("unexpected status %d", c)
-		}
-	}
-	var n int
-	_ = conn.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n)
-	if created != 1 || n != 1 {
-		t.Fatalf("created=%d users=%d", created, n)
-	}
-}
-
-func TestAPIResponsesAreNotCached(t *testing.T) {
-	srv, _ := newTestServerWith(t, testDist, "")
-	_, _, hdr := newClient(t, srv).call("GET", "/api/v1/setup/status", nil)
-	if hdr.Get("Cache-Control") != "no-store" {
-		t.Fatalf("Cache-Control = %q", hdr.Get("Cache-Control"))
 	}
 }
 

@@ -201,7 +201,7 @@ func (h *harness) games() int { return h.count(`SELECT COUNT(*) FROM games`) }
 
 func (h *harness) user(name string) int64 {
 	h.t.Helper()
-	res, err := h.db.Exec(`INSERT INTO users (username, display_name, password_hash, password_changed_at, created_at) VALUES (?, ?, 'x', 1, 1)`, name, name)
+	res, err := h.db.Exec(`INSERT INTO users (username, display_name, created_at) VALUES (?, ?, 1)`, name, name)
 	if err != nil {
 		h.t.Fatal(err)
 	}

@@ -18,10 +18,13 @@ import (
 	"testing/fstest"
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/auth"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/config"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/groups"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/imgproxy"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/invites"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/kratos"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/kratos/kratostest"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/library"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/settings"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/users"
@@ -33,7 +36,7 @@ func newTestServer(t *testing.T, dist fs.FS) (*httptest.Server, *sql.DB) {
 }
 
 // newTestServerWith builds the full handler with auth wired against a fresh,
-// migrated database and fast password hashing.
+// migrated database and a fake Kratos.
 func newTestServerWith(t *testing.T, dist fs.FS, baseURL string) (*httptest.Server, *sql.DB) {
 	t.Helper()
 	return newTestServerOpts(t, dist, baseURL, testOpts{})
@@ -41,7 +44,9 @@ func newTestServerWith(t *testing.T, dist fs.FS, baseURL string) (*httptest.Serv
 
 // testOpts are the knobs tests turn on top of the default wiring.
 type testOpts struct {
-	setupToken  string
+	kratos      *kratostest.Server // a new one by default
+	central     bool               // Kratos on its own origin instead of proxied
+	portalURL   string
 	unlinker    users.AccountUnlinker
 	trusted     []netip.Prefix
 	trustCF     bool
@@ -60,18 +65,22 @@ func newTestServerOpts(t *testing.T, dist fs.FS, baseURL string, o testOpts) (*h
 		t.Fatal(err)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	hasher, err := auth.NewHasher(auth.Params{Memory: 64, Iterations: 1, Parallelism: 1, SaltLen: 16, KeyLen: 32}, 4)
-	if err != nil {
-		t.Fatal(err)
+	if o.kratos == nil {
+		o.kratos = kratostest.New(t)
 	}
-	limiter := auth.NewLoginLimiter(auth.DefaultLimiterConfig)
 	inviteLimiter := auth.NewLoginLimiter(auth.DefaultInviteLimiterConfig)
-	secure := strings.HasPrefix(baseURL, "https://")
 	var origins []string
 	if baseURL != "" {
 		origins = []string{baseURL}
 	}
-	authSvc := auth.NewService(auth.ServiceDeps{DB: conn, Hasher: hasher, Limiter: limiter, Log: log, SetupToken: o.setupToken})
+	authSvc := auth.NewService(auth.ServiceDeps{DB: conn, Log: log})
+	kratosClient := kratos.NewClient(o.kratos.URL, nil)
+	kratosCfg := config.KratosConfig{PublicURL: "/_auth", InternalURL: o.kratos.URL, PortalSettingsURL: o.portalURL}
+	inviteDeps := invites.Deps{DB: conn, Auth: authSvc, Registrar: kratosClient, Limiter: inviteLimiter, BaseURL: baseURL}
+	if o.central {
+		kratosCfg.PublicURL = "https://id.example.com"
+		inviteDeps.Registrar = nil
+	}
 	settingsSvc, err := settings.New(conn, settings.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -83,10 +92,11 @@ func newTestServerOpts(t *testing.T, dist fs.FS, baseURL string, o testOpts) (*h
 	srv := httptest.NewServer(NewHandler(Deps{
 		DB: conn, Log: log, Dist: dist, BaseURL: baseURL,
 		Auth:     authSvc,
-		Sessions: auth.NewSessions(conn, bytes.Repeat([]byte{9}, 32), auth.SessionOptions{Secure: secure, TrustedOrigins: origins, Log: log}),
+		Sessions: auth.NewSessions(authSvc, kratos.NewValidator(kratosClient, 0, nil), bytes.Repeat([]byte{9}, 32), auth.SessionOptions{TrustedOrigins: origins, Log: log}),
+		Kratos:   kratosCfg, LoginLimiter: auth.NewLoginLimiter(auth.DefaultLimiterConfig),
 		ClientIP: auth.NewClientIP(o.trusted, o.trustCF),
 		Groups:   groups.New(conn, nil),
-		Invites:  invites.New(invites.Deps{DB: conn, Auth: authSvc, Limiter: inviteLimiter, BaseURL: baseURL}),
+		Invites:  invites.New(inviteDeps),
 		Users:    newUsersService(conn, o),
 		Settings: settingsSvc,
 		Store:    store,
