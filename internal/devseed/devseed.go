@@ -6,7 +6,7 @@
 // "ggl dev-seed" subcommand, which refuses to run unless GGL_DEV_SEED=1.
 //
 // All data is synthetic: placeholder titles, example.com-style image hosts
-// and users that cannot log in (their password hash is not a valid hash).
+// and users that cannot sign in (no Kratos identity is linked to them).
 package devseed
 
 import (
@@ -77,8 +77,8 @@ func Seed(ctx context.Context, db *sql.DB, o Options) (Result, error) {
 			res.UserIDs = append(res.UserIDs, o.BaseUserID)
 			continue
 		}
-		r, err := tx.ExecContext(ctx, `INSERT INTO users (username, display_name, password_hash, avatar_hue, password_changed_at, created_at)
-			VALUES (?, ?, '!', ?, ?, ?)`, fmt.Sprintf("seed-%s-%d", suffix, i), fmt.Sprintf("Seed User %d", i+1), (i*67)%360, now, now)
+		r, err := tx.ExecContext(ctx, `INSERT INTO users (username, display_name, avatar_hue, created_at)
+			VALUES (?, ?, ?, ?)`, fmt.Sprintf("seed-%s-%d", suffix, i), fmt.Sprintf("Seed User %d", i+1), (i*67)%360, now)
 		if err != nil {
 			return Result{}, fmt.Errorf("devseed: user: %w", err)
 		}

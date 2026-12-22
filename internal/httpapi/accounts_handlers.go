@@ -327,7 +327,7 @@ func (a *accountsAPI) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, stores.ErrRateLimited):
 		WriteError(w, http.StatusTooManyRequests, "rate_limited", "The store is rate limiting requests. Try again later.")
 	case errors.Is(err, stores.ErrNeedsReauth), errors.Is(err, stores.ErrUpstream):
-		a.log.WarnContext(r.Context(), "store request failed", "path", r.URL.Path, "err", err)
+		a.log.WarnContext(r.Context(), "store request failed", "path", logPath(r), "err", err)
 		WriteError(w, http.StatusBadGateway, "upstream_error", "The store could not be reached or returned an unexpected response. Try again.")
 	default:
 		internalError(w, r, a.log, err)

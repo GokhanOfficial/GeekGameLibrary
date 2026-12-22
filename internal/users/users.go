@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package users implements instance-admin user management: listing, role and
-// disabled-state changes, and deletion, with the guards that keep the
-// instance administrable (D8): the last enabled admin cannot be demoted,
-// disabled or deleted, and admins cannot disable or delete themselves. Every
-// guard is checked inside the write transaction, so concurrent requests cannot
-// race past it.
+// Package users implements instance-admin user management: listing,
+// disabling and deletion, with the guards that keep the instance
+// administrable (D8): the last enabled admin cannot be disabled or deleted,
+// and admins cannot disable or delete themselves. Every guard is checked
+// inside the write transaction, so concurrent requests cannot race past it.
+// Roles are not managed here: they come from the Kratos identity (D34).
 package users
 
 import (
@@ -51,7 +51,7 @@ func New(db *sql.DB, now func() time.Time) *Service {
 	return &Service{db: db, q: sqlc.New(db), now: now}
 }
 
-// User is the admin view of an account. It never carries the password hash.
+// User is the admin view of an account.
 type User struct {
 	ID          int64
 	Username    string
@@ -94,7 +94,6 @@ func (s *Service) List(ctx context.Context) ([]User, error) {
 
 // PatchInput is a partial admin update; nil fields are left unchanged.
 type PatchInput struct {
-	Role     *string
 	Disabled *bool
 }
 
@@ -102,12 +101,9 @@ func errLastAdmin() error {
 	return apierr.Conflict("last_admin", "At least one enabled admin must remain.")
 }
 
-// Patch changes a user's role and/or disabled state. Disabling revokes all of
-// the user's sessions in the same transaction.
+// Patch changes a user's disabled state. The state is read on every request,
+// so disabling takes effect at once for sessions that are already open.
 func (s *Service) Patch(ctx context.Context, actorID, targetID int64, in PatchInput) (User, error) {
-	if in.Role != nil && *in.Role != auth.RoleAdmin && *in.Role != auth.RoleUser {
-		return User{}, &auth.ValidationError{Field: "role", Code: "role_invalid", Message: "Role must be one of: admin, user."}
-	}
 	err := s.inTx(ctx, func(q *sqlc.Queries) error {
 		t, err := q.GetUserByID(ctx, targetID)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -117,24 +113,18 @@ func (s *Service) Patch(ctx context.Context, actorID, targetID int64, in PatchIn
 			return fmt.Errorf("users: get: %w", err)
 		}
 		enabledAdmin := t.Role == auth.RoleAdmin && !t.DisabledAt.Valid
-		demoting := in.Role != nil && *in.Role != auth.RoleAdmin
 		disabling := in.Disabled != nil && *in.Disabled
 
 		if disabling && targetID == actorID {
 			return apierr.Conflict("cannot_disable_self", "You cannot disable your own account.")
 		}
-		if enabledAdmin && (demoting || disabling) {
+		if enabledAdmin && disabling {
 			n, err := q.CountEnabledAdmins(ctx)
 			if err != nil {
 				return fmt.Errorf("users: count admins: %w", err)
 			}
 			if n <= 1 {
 				return errLastAdmin()
-			}
-		}
-		if in.Role != nil && *in.Role != t.Role {
-			if err := q.UpdateUserRole(ctx, sqlc.UpdateUserRoleParams{Role: *in.Role, ID: targetID}); err != nil {
-				return fmt.Errorf("users: set role: %w", err)
 			}
 		}
 		if in.Disabled != nil && *in.Disabled != t.DisabledAt.Valid {
@@ -147,10 +137,6 @@ func (s *Service) Patch(ctx context.Context, actorID, targetID int64, in PatchIn
 			}
 		}
 		if disabling {
-			// Idempotent: also cleans up if a session slipped in earlier.
-			if err := q.DeleteUserSessions(ctx, targetID); err != nil {
-				return fmt.Errorf("users: revoke sessions: %w", err)
-			}
 			// Invite links and pending join requests carry their creator's
 			// authority, which a disabled user no longer has. Re-enabling does
 			// not bring them back.
@@ -173,7 +159,7 @@ func (s *Service) Patch(ctx context.Context, actorID, targetID int64, in PatchIn
 	return toUser(r.ID, r.Username, r.DisplayName, r.Role, r.AvatarHue, r.InvitedBy, r.CreatedAt, r.DisabledAt, r.GroupCount), nil
 }
 
-// Delete removes a user and, through foreign keys, their sessions, store
+// Delete removes a user and, through foreign keys, their store
 // accounts, credentials and ownerships. Groups they own pass to the
 // longest-standing other member or are deleted when nobody else is in them.
 // Before the rows go, the stores are told to forget the user's linked

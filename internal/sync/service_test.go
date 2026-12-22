@@ -107,7 +107,7 @@ func newEnv(t testing.TB) *env {
 	})
 	t.Cleanup(e.svc.Wait)
 
-	if _, err := conn.Exec(`INSERT INTO users (id, username, display_name, password_hash, password_changed_at, created_at) VALUES (1, 'alice', 'Alice', 'x', 1, 1)`); err != nil {
+	if _, err := conn.Exec(`INSERT INTO users (id, username, display_name, created_at) VALUES (1, 'alice', 'Alice', 1)`); err != nil {
 		t.Fatal(err)
 	}
 	e.user = 1
@@ -480,7 +480,7 @@ func TestArtworkIsNeverBlankedAndOtherAccountsAreUntouched(t *testing.T) {
 	e.sync(t)
 
 	// A second account of another user owns game 1000 too.
-	if _, err := e.db.Exec(`INSERT INTO users (id, username, display_name, password_hash, password_changed_at, created_at) VALUES (2, 'bob', 'Bob', 'x', 1, 1)`); err != nil {
+	if _, err := e.db.Exec(`INSERT INTO users (id, username, display_name, created_at) VALUES (2, 'bob', 'Bob', 1)`); err != nil {
 		t.Fatal(err)
 	}
 	bob := e.addAccount(t, 2, "ext-bob", []byte(`{"v":1}`))

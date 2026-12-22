@@ -127,14 +127,6 @@ type ItadGame struct {
 	CheckedAt int64
 }
 
-type OidcFlow struct {
-	TokenHash  []byte
-	Kind       string
-	Ciphertext []byte
-	ExpiresAt  int64
-	CreatedAt  int64
-}
-
 type Ownership struct {
 	AccountID       int64
 	ProductID       int64
@@ -153,16 +145,6 @@ type PendingAuth struct {
 	Ciphertext []byte
 	ExpiresAt  int64
 	CreatedAt  int64
-}
-
-type Session struct {
-	ID         int64
-	TokenHash  []byte
-	UserID     int64
-	CreatedAt  int64
-	ExpiresAt  int64
-	LastSeenAt int64
-	UserAgent  string
 }
 
 type Setting struct {
@@ -218,20 +200,19 @@ type StoreProduct struct {
 }
 
 type User struct {
-	ID                int64
-	Username          string
-	DisplayName       string
-	PasswordHash      string
-	Role              string
-	Locale            sql.NullString
-	Theme             string
-	AvatarHue         int64
-	DefaultGroupID    sql.NullInt64
-	InvitedBy         sql.NullInt64
-	PasswordChangedAt int64
-	CreatedAt         int64
-	DisabledAt        sql.NullInt64
-	HideObscure       int64
+	ID             int64
+	Username       string
+	DisplayName    string
+	Role           string
+	Locale         sql.NullString
+	Theme          string
+	AvatarHue      int64
+	DefaultGroupID sql.NullInt64
+	InvitedBy      sql.NullInt64
+	CreatedAt      int64
+	DisabledAt     sql.NullInt64
+	HideObscure    int64
+	KratosID       sql.NullString
 }
 
 type UserOidcIdentity struct {

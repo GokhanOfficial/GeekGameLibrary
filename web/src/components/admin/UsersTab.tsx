@@ -13,7 +13,7 @@ import { useToast } from '@/components/ui/toast'
 import { errorText } from '@/lib/errors'
 import { formatDate } from '@/lib/format'
 
-/** Users: promote or demote, disable or enable, delete. Server refusals (last admin, self) are explained inline. */
+/** Users: disable or enable, delete. Who is an admin is decided at the sign-in service. Server refusals (last admin, self) are explained inline. */
 export function UsersTab() {
   const { t, i18n } = useTranslation()
   const locale = i18n.resolvedLanguage ?? 'en'
@@ -28,7 +28,7 @@ export function UsersTab() {
 
   const byId = new Map((users.data ?? []).map((u) => [u.id, u]))
 
-  const patch = (u: AdminUser, body: { role?: 'admin' | 'user'; disabled?: boolean }, done: string, after?: () => void) => {
+  const patch = (u: AdminUser, body: { disabled: boolean }, done: string, after?: () => void) => {
     setActionError(null)
     update.mutate(
       { id: u.id, ...body },
@@ -95,18 +95,6 @@ export function UsersTab() {
                   </p>
                 </div>
                 <div className="row-acts">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() =>
-                      u.role === 'admin'
-                        ? patch(u, { role: 'user' }, t('admin.users.demoted', { name: u.displayName }))
-                        : patch(u, { role: 'admin' }, t('admin.users.promoted', { name: u.displayName }))
-                    }
-                  >
-                    {u.role === 'admin' ? t('admin.users.makeUser') : t('admin.users.makeAdmin')}
-                    <span className="sr-only-v"> {u.displayName}</span>
-                  </Button>
                   {!self &&
                     (u.disabled ? (
                       <Button

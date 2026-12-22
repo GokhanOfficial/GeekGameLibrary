@@ -6,12 +6,12 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/kratos"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/kratos/kratostest"
 )
 
 var testCSRFKey = bytes.Repeat([]byte{7}, 32)
@@ -34,57 +34,39 @@ type fixture struct {
 	db       *sql.DB
 	q        *sqlc.Queries
 	clock    *fakeClock
-	hasher   *Hasher
+	kratos   *kratostest.Server
 	sessions *Sessions
-	limiter  *LoginLimiter
 	svc      *Service
 }
 
-func newFixture(t *testing.T) *fixture {
+func newFixture(t *testing.T) *fixture { return newFixtureWithAdmins(t, AdminPolicy{}) }
+
+func newFixtureWithAdmins(t *testing.T, admins AdminPolicy) *fixture {
 	t.Helper()
-	f := &fixture{db: openDB(t), clock: newClock()}
+	f := &fixture{db: openDB(t), clock: newClock(), kratos: kratostest.New(t)}
 	f.q = sqlc.New(f.db)
-	f.hasher = newTestHasher(t)
-	f.sessions = NewSessions(f.db, testCSRFKey, SessionOptions{Secure: true, Now: f.clock.Now})
-	f.limiter = testLimiter(f.clock)
-	f.svc = NewService(ServiceDeps{DB: f.db, Hasher: f.hasher, Limiter: f.limiter, Now: f.clock.Now})
+	f.svc = NewService(ServiceDeps{DB: f.db, Admins: admins, Now: f.clock.Now})
+	f.sessions = NewSessions(f.svc, kratos.NewValidator(kratos.NewClient(f.kratos.URL, nil), 0, nil), testCSRFKey, SessionOptions{})
 	return f
 }
 
-// addUser inserts a user directly and returns its id.
-func (f *fixture) addUser(t *testing.T, username, password, role string) int64 {
+// addUser inserts a user without a Kratos identity, as the versions before
+// Kratos left them, and returns its id.
+func (f *fixture) addUser(t *testing.T, username, role string) int64 {
 	t.Helper()
-	p, err := f.svc.PrepareUser(context.Background(), NewUser{Username: username, DisplayName: username, Password: password, Role: role})
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, err := InsertUser(context.Background(), f.q, p)
+	id, err := f.q.CreateUser(context.Background(), sqlc.CreateUserParams{Username: username, DisplayName: username, Role: role, CreatedAt: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return id
 }
 
-// login creates a session for userID and returns its cookies.
-func (f *fixture) login(t *testing.T, userID int64) (session, csrf *http.Cookie, created CreatedSession) {
+// addLegacyUser is addUser plus the identity row of the former OIDC sign-in.
+func (f *fixture) addLegacyUser(t *testing.T, username, role, subject, email string) int64 {
 	t.Helper()
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest("POST", "/api/v1/auth/login", nil)
-	req.Header.Set("User-Agent", "test-agent")
-	created, err := f.sessions.Create(context.Background(), rec, req, userID)
-	if err != nil {
+	id := f.addUser(t, username, role)
+	if _, err := f.db.Exec(`INSERT INTO user_oidc_identities (user_id, issuer, subject, email, created_at) VALUES (?, 'https://idp.example.com', ?, ?, 1)`, id, subject, email); err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range rec.Result().Cookies() {
-		switch c.Name {
-		case SessionCookie, HostSessionCookie:
-			session = c
-		case CSRFCookie, HostCSRFCookie:
-			csrf = c
-		}
-	}
-	if session == nil || csrf == nil {
-		t.Fatal("cookies not set")
-	}
-	return session, csrf, created
+	return id
 }

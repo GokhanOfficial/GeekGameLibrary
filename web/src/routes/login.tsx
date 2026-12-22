@@ -1,80 +1,109 @@
-import { useNavigate } from '@tanstack/react-router'
-import { useQuery } from '@tanstack/react-query'
-import { useState, type FormEvent } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import { useRouter, useSearch } from '@tanstack/react-router'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { setupStatusQuery, useLogin } from '@/api/queries'
-import { AuthCard, Field, FormError } from '@/components/auth/AuthCard'
+import { ApiError } from '@/api/client'
+import { fetchMe, replaceSession, useAuthConfig, useLogout, useMe } from '@/api/queries'
+import { AuthCard } from '@/components/auth/AuthCard'
+import { KratosLogin } from '@/components/auth/KratosLogin'
 import { Button } from '@/components/ui/button'
+import { authErrorText } from '@/lib/auth-errors'
+import type { LoginSearch } from '@/lib/search'
 
-const OIDC_ERROR_KEYS: Record<string, string> = {
-  provider_error: 'errors.oidc_provider_error',
-  provider_unavailable: 'errors.oidc_provider_unavailable',
-  callback_failed: 'errors.oidc_callback_failed',
-  account_disabled: 'errors.oidc_account_disabled',
-  registration_disabled: 'errors.oidc_registration_disabled',
-}
+// The Kratos session is fine, but this app refuses the account.
+const REFUSED = new Set(['account_disabled', 'account_link_conflict'])
 
-function readOidcError(): string | null {
-  try {
-    return new URLSearchParams(window.location.search).get('oidc_error')
-  } catch {
-    return null
-  }
-}
+const codeOf = (err: unknown) => (err instanceof ApiError ? err.code : '')
 
+/** `/login`: signs in against Ory Kratos without ever leaving the page. */
 export function LoginPage() {
+  const { redirect } = useSearch({ strict: false }) as LoginSearch
+  const router = useRouter()
+  return <LoginCard onSignedIn={() => router.history.replace(redirect ?? '/')} />
+}
+
+export function LoginCard({ onSignedIn }: { onSignedIn: () => void }) {
   const { t } = useTranslation()
-  const navigate = useNavigate()
-  const login = useLogin()
-  const status = useQuery(setupStatusQuery)
-  const [username, setUsername] = useState('')
-  const [password, setPassword] = useState('')
+  const qc = useQueryClient()
+  const config = useAuthConfig()
+  const probe = useMe()
+  const [refused, setRefused] = useState<unknown>(null)
+  // Takes the form off the page while the app opens: it must not start another flow.
+  const [entered, setEntered] = useState(false)
 
-  const oidc = status.data?.oidc
-  const oidcEnabled = oidc?.enabled ?? false
-  const localDisabled = oidcEnabled && (oidc?.disableLocalLogin ?? false)
-  const oidcError = readOidcError()
-  const oidcErrorText = oidcError ? t(OIDC_ERROR_KEYS[oidcError] ?? 'errors.oidc_callback_failed') : null
+  const denial = refused ?? (REFUSED.has(codeOf(probe.error)) ? probe.error : null)
+  if (denial) return <Refused error={denial} onSignedOut={() => setRefused(null)} />
 
-  const submit = (e: FormEvent) => {
-    e.preventDefault()
-    login.mutate(
-      { username: username.trim(), password },
-      { onSuccess: () => void navigate({ to: '/', replace: true }) },
+  if (config.isError) {
+    return (
+      <AuthCard title={t('login.title')}>
+        <p className="auth-error" role="alert">
+          {authErrorText(t, config.error)}
+        </p>
+        <Button size="lg" variant="outline" onClick={() => void config.refetch()}>
+          {t('common.retry')}
+        </Button>
+      </AuthCard>
+    )
+  }
+  if (!config.data || probe.isPending || entered) {
+    return (
+      <AuthCard title={t('login.title')} lead={t('login.lead')}>
+        <div className="skeleton" style={{ height: 46, borderRadius: 99 }} role="status" aria-label={t('common.loading')} />
+      </AuthCard>
     )
   }
 
+  const enter = async () => {
+    let session
+    try {
+      session = await fetchMe()
+    } catch (err) {
+      if (!REFUSED.has(codeOf(err))) throw err
+      setRefused(err)
+      return
+    }
+    // Kratos signed the user in, yet its cookie does not reach this site.
+    if (!session) throw new ApiError(401, 'session_not_received', '')
+    setEntered(true)
+    replaceSession(qc, session)
+    onSignedIn()
+  }
+
   return (
-    <AuthCard title={t('login.title')} lead={t('login.lead')}>
-      {oidcErrorText && (
+    <KratosLogin
+      base={config.data.kratosPublicUrl}
+      initialStep={codeOf(probe.error) === 'second_factor_required' ? 'second' : 'first'}
+      onDone={enter}
+    >
+      {(step, form) => (
+        <AuthCard
+          title={t(step === 'second' ? 'login.second.title' : 'login.title')}
+          lead={t(step === 'second' ? 'login.second.lead' : 'login.lead')}
+        >
+          {form}
+        </AuthCard>
+      )}
+    </KratosLogin>
+  )
+}
+
+function Refused({ error, onSignedOut }: { error: unknown; onSignedOut: () => void }) {
+  const { t } = useTranslation()
+  const logout = useLogout()
+  return (
+    <AuthCard title={t('login.refusedTitle')}>
+      <p className="auth-error" role="alert">
+        {authErrorText(t, error)}
+      </p>
+      {logout.error && (
         <p className="auth-error" role="alert">
-          {oidcErrorText}
+          {t('user.logoutFailed')}
         </p>
       )}
-      {oidcEnabled && (
-        <div className="auth-oidc">
-          <Button asChild size="lg">
-            <a href="/api/v1/auth/oidc/login">
-              {t('login.oidcSubmit', { provider: oidc?.providerName || 'SSO' })}
-            </a>
-          </Button>
-        </div>
-      )}
-      {oidcEnabled && !localDisabled && (
-        <div className="auth-divider" aria-hidden="true">
-          <span>{t('auth.or')}</span>
-        </div>
-      )}
-      {!localDisabled && (
-        <form className="auth-form" onSubmit={submit}>
-          <Field label={t('auth.username')} value={username} onChange={setUsername} autoComplete="username" autoFocus={!oidcEnabled} required />
-          <Field label={t('auth.password')} type="password" value={password} onChange={setPassword} autoComplete="current-password" required />
-          <FormError error={login.error} />
-          <Button type="submit" size="lg" variant={oidcEnabled ? 'outline' : 'default'} disabled={login.isPending}>
-            {login.isPending ? t('login.submitting') : t('login.submit')}
-          </Button>
-        </form>
-      )}
+      <Button size="lg" variant="outline" disabled={logout.isPending} onClick={() => logout.mutate(undefined, { onSuccess: onSignedOut })}>
+        {t('login.otherAccount')}
+      </Button>
     </AuthCard>
   )
 }

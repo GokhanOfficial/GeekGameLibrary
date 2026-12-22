@@ -7,20 +7,18 @@ import {
   useQueryClient,
   type QueryClient,
 } from '@tanstack/react-query'
+import { setSessionState } from '@/lib/session-state'
 import { api, ApiError, del, get, patch, post, put, setCsrfToken } from './client'
+import { endKratosSession } from './kratos'
 import type {
+  AuthConfig,
   GameDetail,
   InviteInfo,
   LibraryGamesParams,
   LibraryPageData,
   LibrarySummary,
-  LoginBody,
   MeResponse,
-  OidcCompleteSetupBody,
-  OidcPendingSetup,
   RecentAddition,
-  SetupBody,
-  SetupStatus,
   SignupBody,
   StoreAccount,
   User,
@@ -29,8 +27,11 @@ import type {
 
 export const keys = {
   me: ['me'] as const,
-  setup: ['setup-status'] as const,
-  oidcPending: ['oidc-pending'] as const,
+  authConfig: ['auth-config'] as const,
+  // Everything below `['kratos']` belongs to one signed-in session.
+  kratosLogin: (query: string) => ['kratos', 'login', query] as const,
+  kratosSettings: ['kratos', 'settings'] as const,
+  kratosSessions: ['kratos', 'sessions'] as const,
   libraries: ['libraries'] as const,
   // Prefixes `['library']` and `['recent']` are what mutations invalidate.
   library: (scope: string, params: LibraryGamesParams) => ['library', scope, params] as const,
@@ -43,7 +44,6 @@ export const keys = {
   group: (id: number) => ['group', id] as const,
   groupInvites: (id: number) => ['group', id, 'invites'] as const,
   groupRequests: ['group-requests'] as const,
-  sessions: ['sessions'] as const,
   adminUsers: ['admin', 'users'] as const,
   adminInvites: ['admin', 'invites'] as const,
   adminSettings: ['admin', 'settings'] as const,
@@ -51,38 +51,49 @@ export const keys = {
   adminGames: ['admin', 'games'] as const,
 }
 
-/** The signed-in user, or null when there is no session. */
+/** Reads the session. Null without one; every other failure (403, 503, network) throws. */
+export async function fetchMe(): Promise<MeResponse | null> {
+  try {
+    const res = await api<MeResponse>('/auth/me', { quiet401: true })
+    setCsrfToken(res.csrfToken)
+    return res
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
+      setCsrfToken(null)
+      return null
+    }
+    throw err
+  }
+}
+
+/**
+ * The signed-in user, or null when there is no session. When a session ends
+ * while the app is open, the query fails and keeps the last user, so the page
+ * stays on screen under the "session ended" banner.
+ */
 export const meQuery = queryOptions({
   queryKey: keys.me,
-  queryFn: async (): Promise<MeResponse | null> => {
-    try {
-      const res = await api<MeResponse>('/auth/me', { quiet401: true })
-      setCsrfToken(res.csrfToken)
-      return res
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        setCsrfToken(null)
-        return null
-      }
-      throw err
+  queryFn: async ({ client }): Promise<MeResponse | null> => {
+    const me = await fetchMe()
+    if (me) setSessionState('ok')
+    else if (client.getQueryData(keys.me)) {
+      setSessionState('ended')
+      throw new ApiError(401, 'unauthenticated', '')
     }
+    return me
   },
+  retry: false,
   staleTime: 5 * 60_000,
 })
 
-export const setupStatusQuery = queryOptions({
-  queryKey: keys.setup,
-  queryFn: () => get<SetupStatus>('/setup/status'),
-  staleTime: 5 * 60_000,
-  // Nothing observes this inside the app; never collect it, or the route guard would block on a refetch.
+export const authConfigQuery = queryOptions({
+  queryKey: keys.authConfig,
+  queryFn: () => get<AuthConfig>('/auth/config'),
+  staleTime: Infinity,
   gcTime: Infinity,
 })
 
-export const oidcPendingQuery = queryOptions({
-  queryKey: keys.oidcPending,
-  queryFn: () => get<OidcPendingSetup>('/auth/oidc/pending'),
-  retry: false,
-})
+export const useAuthConfig = () => useQuery(authConfigQuery)
 
 export const librariesQuery = queryOptions({
   queryKey: keys.libraries,
@@ -174,67 +185,19 @@ export const useAccounts = (enabled = true) =>
     refetchInterval: (q) => (q.state.data?.some((a) => a.syncing) ? 2500 : false),
   })
 
-async function refreshMe(qc: QueryClient) {
-  await qc.invalidateQueries({ queryKey: keys.me })
-  await qc.fetchQuery({ ...meQuery, staleTime: 0 })
-}
-
 /** Query keys are shared across users, so discard the previous session first. */
 export function replaceSession(qc: QueryClient, session: MeResponse | null) {
+  const config = qc.getQueryData<AuthConfig>(keys.authConfig)
   qc.clear()
+  if (config) qc.setQueryData(keys.authConfig, config)
   setCsrfToken(session?.csrfToken ?? null)
+  setSessionState('ok')
   qc.setQueryData(keys.me, session)
 }
 
-export function useLogin() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (body: LoginBody) => post<MeResponse>('/auth/login', body, true),
-    onSuccess: (session) => replaceSession(qc, session),
-  })
-}
-
-export function useSetup() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (body: SetupBody) => post<MeResponse>('/setup', body, true),
-    onSuccess: async (session) => {
-      setCsrfToken(session.csrfToken)
-      qc.setQueryData<SetupStatus>(keys.setup, (prev) => ({
-        needsSetup: false,
-        setupTokenRequired: false,
-        oidc: prev?.oidc,
-      }))
-      await refreshMe(qc)
-    },
-  })
-}
-
-export function useCompleteOidcSetup() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (body: OidcCompleteSetupBody) => post<MeResponse>('/auth/oidc/complete-setup', body, true),
-    onSuccess: async (session) => {
-      setCsrfToken(session.csrfToken)
-      qc.setQueryData<SetupStatus>(keys.setup, (prev) => ({
-        needsSetup: false,
-        setupTokenRequired: false,
-        oidc: prev?.oidc,
-      }))
-      await refreshMe(qc)
-    },
-  })
-}
-
 export function useSignup(token: string) {
-  const qc = useQueryClient()
   return useMutation({
-    mutationFn: (body: SignupBody) =>
-      post<MeResponse>(`/invites/${encodeURIComponent(token)}/signup`, body, true),
-    onSuccess: async (session) => {
-      setCsrfToken(session.csrfToken)
-      await refreshMe(qc)
-    },
+    mutationFn: (body: SignupBody) => post<{ user: User }>(`/invites/${encodeURIComponent(token)}/signup`, body, true),
   })
 }
 
@@ -247,10 +210,23 @@ export function useAcceptInvite(token: string) {
   })
 }
 
+/** Makes the backend refuse the session at once; without a session there is nothing to forget. */
+async function forgetSession() {
+  try {
+    await post<void>('/auth/logout', undefined, true)
+  } catch (err) {
+    if (!(err instanceof ApiError)) throw err
+  }
+}
+
+/** Signs out everywhere the Kratos session is used. */
 export function useLogout() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: () => post<void>('/auth/logout'),
+    mutationFn: async () => {
+      const { kratosPublicUrl } = await qc.ensureQueryData(authConfigQuery)
+      await endKratosSession(kratosPublicUrl, forgetSession)
+    },
     onSuccess: () => replaceSession(qc, null),
   })
 }

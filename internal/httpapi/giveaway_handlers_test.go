@@ -43,7 +43,7 @@ func TestGiveawaysOwnershipByScope(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	exec("INSERT INTO users (id,username,display_name,password_hash,password_changed_at,created_at,disabled_at) VALUES (10,'disabled','Disabled','unused',1,1,1)")
+	exec("INSERT INTO users (id,username,display_name,created_at,disabled_at) VALUES (10,'disabled','Disabled',1,1)")
 	exec("INSERT INTO groups (id,name,created_by,created_at) VALUES (1,'Friends',?,1),(2,'Separate',?,1)", e.adminID, e.bobID)
 	exec("INSERT INTO group_members (group_id,user_id,role,joined_at) VALUES (1,?,'owner',1),(1,?,'member',2),(1,10,'member',3),(2,?,'owner',1)", e.adminID, e.bobID, e.bobID)
 	exec("INSERT INTO games (id,title,sort_title,normalized_title,created_at) VALUES (1,'First','First','first',1),(2,'Second','Second','second',1),(3,'Third','Third','third',1)")

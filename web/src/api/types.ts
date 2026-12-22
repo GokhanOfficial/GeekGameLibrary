@@ -15,20 +15,19 @@ export type User = {
   theme: Theme
   avatarHue: number
   defaultGroupId: number | null
-  hasPassword: boolean
   hideObscure: boolean
 }
 
 export type MeResponse = { user: User; csrfToken: string }
-export type OidcStatus = { enabled: boolean; providerName: string; disableLocalLogin: boolean }
-export type SetupStatus = { needsSetup: boolean; setupTokenRequired: boolean; oidc?: OidcStatus }
-export type OidcPendingSetup = {
-  username: string
-  displayName: string
-  providerName: string
-  setupTokenRequired: boolean
+/** `GET /auth/config`: where and how to sign in. */
+export type AuthConfig = {
+  /** Base of the Kratos public API: a path on this origin or an absolute URL. */
+  kratosPublicUrl: string
+  /** Central account portal; null when the app shows its own security settings. */
+  portalSettingsUrl: string | null
+  /** Whether invite links can create accounts here. */
+  inviteSignup: boolean
 }
-export type OidcCompleteSetupBody = { setupToken: string; username?: string; displayName?: string }
 
 export type Member = {
   userId: number
@@ -180,9 +179,7 @@ export type InviteInfo = {
   valid: boolean
 }
 
-export type LoginBody = { username: string; password: string }
-export type SetupBody = { username: string; displayName: string; password: string; setupToken?: string }
-export type SignupBody = Omit<SetupBody, 'setupToken'>
+export type SignupBody = { username: string; displayName: string; email: string; password: string }
 export type UserPatch = Partial<
   Pick<User, 'displayName' | 'locale' | 'theme' | 'avatarHue' | 'defaultGroupId' | 'hideObscure'>
 >
@@ -333,18 +330,7 @@ export type InviteCreateBody = { maxUses: number; expiresInHours: number }
 /** The URL is returned once, at creation. */
 export type InviteCreated = { url: string; invite: Invite }
 
-// ---- Sessions and admin ----
-
-export type SessionInfo = {
-  id: number
-  createdAt: string
-  lastSeenAt: string
-  expiresAt: string
-  userAgent: string
-  current: boolean
-}
-
-export type PasswordChangeBody = { currentPassword: string; newPassword: string }
+// ---- Admin ----
 
 export type AdminUser = {
   id: number
@@ -359,7 +345,7 @@ export type AdminUser = {
   groupCount: number
 }
 
-export type AdminUserPatch = { role?: 'admin' | 'user'; disabled?: boolean }
+export type AdminUserPatch = { disabled?: boolean }
 
 export type SettingSource = 'env' | 'file' | 'db' | 'default'
 

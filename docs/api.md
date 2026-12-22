@@ -1,6 +1,6 @@
 # HTTP API contract
 
-JSON over `/api/v1`. This is the contract between the Go backend and the React app; change both sides together. Conventions are in [architecture.md](architecture.md#http-api): session cookie (`__Host-ggl_session` over https, `ggl_session` over plain-http development; clients never read it), `X-CSRF-Token` on unsafe methods (take the value from the `csrfToken` field of `/auth/me` and the login, setup and sign-up responses, not from a cookie), errors as `{"error":{"code","message"}}`, timestamps as RFC 3339 strings in JSON, ids as numbers. Image URLs in responses are already rewritten to the signed `/img/...` proxy.
+JSON over `/api/v1`. This is the contract between the Go backend and the React app; change both sides together. Conventions are in [architecture.md](architecture.md#http-api): the session is the `ory_kratos_session` cookie, which only Ory Kratos sets; `X-CSRF-Token` on unsafe methods (the `csrfToken` field of `/auth/me`), errors as `{"error":{"code","message"}}`, timestamps as RFC 3339 strings in JSON, ids as numbers. Image URLs in responses are already rewritten to the signed `/img/...` proxy.
 
 `Store` is one of `"steam" | "epic" | "gog" | "amazon"`.
 
@@ -12,14 +12,9 @@ The web app reads a library (personal or group) in pages of 60 from `/libraries/
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/setup/status` | `{needsSetup, setupTokenRequired}` (`setupTokenRequired` is true only while setup is open and the operator set `GGL_SETUP_TOKEN`) |
-| POST | `/setup` | `{username, displayName, password, setupToken?}`; first user becomes admin; 201 `{user, csrfToken}`; `403 setup_token_invalid` when a token is required and missing or wrong (checked after `409 already_set_up`; guesses are rate-limited, `429`) |
-| POST | `/auth/login` | `{username, password}`; `{user, csrfToken}`; `401 invalid_credentials`; `429 rate_limited` with `Retry-After` (also for a burst of parallel attempts beyond the allowed budget); `503 server_busy` with `Retry-After` when no password-hash slot frees up within 3 s |
-| POST | `/auth/logout` | |
-| GET | `/auth/me` | `{user: User, csrfToken}` |
-| POST | `/auth/password` | `{currentPassword, newPassword}`; revokes other sessions |
-| GET | `/auth/sessions` | own sessions, `current: true` on this one |
-| DELETE | `/auth/sessions/{id}` | |
+| GET | `/auth/config` | public: `{kratosPublicUrl, portalSettingsUrl: string \| null, inviteSignup}`: where the browser reaches Kratos, the central account page if there is one, and whether invites can create accounts |
+| GET | `/auth/me` | `{user: User, csrfToken}`; the token belongs to the Kratos session |
+| POST | `/auth/logout` | drops the session from the server's cache; 204. Call it after getting the `logout_token` and before ending the session at Kratos |
 | PATCH | `/me` | any of `displayName, locale, theme, avatarHue, defaultGroupId, hideObscure`; returns `{user}` |
 
 ```ts
@@ -28,10 +23,21 @@ type User = {
   role: "admin" | "user"; locale: "en" | "tr" | null;
   theme: "light" | "dark" | "system"; avatarHue: number;
   defaultGroupId: number | null;
-  hasPassword: boolean;
   hideObscure: boolean;             // opt-in default to hide obscure/shovelware games (D30)
 };
 ```
+
+### Signing in
+
+The browser talks to Kratos itself, at `kratosPublicUrl`, with [browser flows](https://www.ory.sh/docs/kratos/self-service/flows/user-login) as JSON (`Accept: application/json`, credentials included). With the bundled Kratos that is `/_auth` on this origin, where the server forwards these routes and answers `404` to everything else:
+
+| Method | Path under `/_auth` |
+|---|---|
+| GET | `/self-service/{login,settings,logout}/browser`, `/self-service/{login,settings}/flows`, `/self-service/logout`, `/self-service/errors` |
+| POST | `/self-service/login`, `/self-service/settings` (JSON, up to 64 KB) |
+| GET, DELETE | `/sessions`; also `GET /sessions/whoami` and `DELETE /sessions/{id}` |
+
+Failed logins there count against the login rate limit (`429 rate_limited` with `Retry-After`). Errors of the proxy itself use this API's error shape; everything else is Kratos's own.
 
 ## Libraries and games
 
@@ -231,7 +237,7 @@ type LinkStart = {
 
 ## Groups and invites
 
-Responses are objects with a named envelope (`{"groups": [...]}`, `{"group": {...}}`, `{"invites": [...]}`, `{"users": [...]}`), like `/auth/sessions`. Non-members get `404 not_found` for every group resource; members who are not the owner get `403 forbidden` for owner actions.
+Responses are objects with a named envelope (`{"groups": [...]}`, `{"group": {...}}`, `{"invites": [...]}`, `{"users": [...]}`). Non-members get `404 not_found` for every group resource; members who are not the owner get `403 forbidden` for owner actions.
 
 | Method | Path | Notes |
 |---|---|---|
@@ -251,7 +257,7 @@ Responses are objects with a named envelope (`{"groups": [...]}`, `{"group": {..
 | DELETE | `/groups/{id}/invites/{inviteId}` | owner; idempotent; 204 |
 | GET | `/invites/{token}` | public: `{kind, groupName, valid}`; every invalid link is `{null, null, false}` |
 | POST | `/invites/{token}/accept` | signed in: join the invite's group, 200 `{group: {id, name}}`; instance invites give `instance_invite` 409 |
-| POST | `/invites/{token}/signup` | `{username, displayName, password}`; creates the account (`invitedBy` recorded), joins the group for group invites, signs in; 201 `{user, csrfToken}` |
+| POST | `/invites/{token}/signup` | `{username, displayName, email, password}`; registers the Kratos identity, creates the user (`invitedBy` recorded) and joins the group for group invites; 201 `{user}`. It does not sign in: the client starts a login flow next. Only with the bundled Kratos, otherwise `403 registration_disabled` |
 
 ```ts
 type Group = {
@@ -288,8 +294,8 @@ All admin routes need the admin role (`403 forbidden` otherwise).
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/admin/users` | `{users: AdminUser[]}` |
-| PATCH | `/admin/users/{id}` | `{role?, disabled?}`; returns `{user}`; `last_admin` 409 for the last enabled admin (demote or disable), `cannot_disable_self` 409; disabling revokes the user's sessions and invites |
-| DELETE | `/admin/users/{id}` | 204; `cannot_delete_self` / `last_admin` 409; their linked store accounts are unlinked at the stores first where the connector supports it (best effort, failures are logged); groups they own pass to the longest-standing other member, or are deleted when nobody else is in them |
+| PATCH | `/admin/users/{id}` | `{disabled}`; returns `{user}`; `last_admin` 409 for the last enabled admin, `cannot_disable_self` 409; disabling locks the user out at once and revokes their invites. Roles come from Kratos (D34) |
+| DELETE | `/admin/users/{id}` | 204; removes the user's data here, not their Kratos identity, so signing in again starts an empty account; `cannot_delete_self` / `last_admin` 409; their linked store accounts are unlinked at the stores first where the connector supports it (best effort, failures are logged); groups they own pass to the longest-standing other member, or are deleted when nobody else is in them |
 | GET | `/admin/invites` | `{invites}`; `?kind=instance` (default, as before), `group` or `all`; other values `400 invite_kind_invalid`. Group invites show their group |
 | POST | `/admin/invites` | instance invite `{maxUses, expiresInHours}`; 201 `{url, invite}` once |
 | DELETE | `/admin/invites/{id}` | revokes any invite, instance or group; idempotent; 204; unknown id `404 not_found` |
@@ -346,24 +352,24 @@ type AdminSyncAccount = {
 
 Errors are `{"error": {"code", "message"}}`; the status tells the client what to do, the code what to say. `message` is a safe English fallback sentence — the SPA keeps its own EN/TR copy per code and never shows raw server text. Codes are stable `snake_case` strings, so a client switches on the code, not the status. Anything unlisted is `500 internal`.
 
-### Auth and setup
+### Auth
 
 | Status | Code | When |
 |---|---|---|
-| 400 | `password_invalid`, `password_too_short`, `password_too_long`, `username_length`, `username_chars`, `display_name_length`, `display_name_chars` | sign-up and password policy |
-| 400 | `current_password_invalid` | `POST /auth/password`: the session is valid, only the confirmation was wrong |
+| 400 | `password_invalid`, `password_too_short`, `password_too_long`, `password_rejected`, `email_invalid`, `registration_rejected`, `username_length`, `username_chars`, `display_name_length`, `display_name_chars` | sign-up; `password_rejected` and `registration_rejected` are Kratos's own refusals |
 | 400 | `locale_invalid`, `theme_invalid`, `avatar_hue_invalid`, `default_group_invalid` | `PATCH /me` value is not allowed (the group must be one the caller belongs to) |
-| 401 | `invalid_credentials` | wrong username or password |
-| 401 | `unauthenticated` | signed-out request to a signed-in route |
+| 401 | `unauthenticated` | no active Kratos session on a signed-in route |
+| 403 | `second_factor_required` | the session still needs the second step (`?aal=aal2`) |
+| 403 | `account_disabled` | an admin disabled this user here |
+| 403 | `account_link_conflict` | several existing users match this identity; the operator decides with `ggl link-user` |
+| 403 | `registration_disabled` | sign-up from an invite with a central Kratos |
 | 403 | `forbidden` | signed in but not an admin (admin routes, owner actions) |
-| 403 | `setup_token_invalid` | `GGL_SETUP_TOKEN` is set and `setupToken` is missing or wrong |
 | 403 | `csrf_invalid` | unsafe method without a valid `X-CSRF-Token`; the client re-reads `/auth/me` and retries once |
 | 403 | `cross_origin` | unsafe method from a cross-origin browser context |
 | 404 | `not_found` | unknown or deliberately hidden resource |
-| 409 | `already_set_up` | `POST /setup` after the first user exists |
-| 409 | `username_taken` | sign-up with a taken username |
+| 409 | `username_taken`, `account_exists` | sign-up with a taken username, or an email or username that Kratos already knows |
 | 429 | `rate_limited` | attempt budget spent; `Retry-After` in seconds |
-| 503 | `server_busy` | no password-hash slot freed within 3 s; `Retry-After: 3` |
+| 503 | `auth_unavailable` | Kratos cannot be reached; no request is let through |
 
 ### Accounts, linking and sync
 

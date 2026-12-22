@@ -10,42 +10,31 @@ import (
 	"database/sql"
 )
 
-const countUsers = `-- name: CountUsers :one
-SELECT COUNT(*) FROM users
-`
-
-func (q *Queries) CountUsers(ctx context.Context) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countUsers)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const createUser = `-- name: CreateUser :one
-INSERT INTO users (username, display_name, password_hash, role, invited_by, password_changed_at, created_at)
+INSERT INTO users (username, display_name, role, invited_by, created_at, avatar_hue, kratos_id)
 VALUES (?, ?, ?, ?, ?, ?, ?)
 RETURNING id
 `
 
 type CreateUserParams struct {
-	Username          string
-	DisplayName       string
-	PasswordHash      string
-	Role              string
-	InvitedBy         sql.NullInt64
-	PasswordChangedAt int64
-	CreatedAt         int64
+	Username    string
+	DisplayName string
+	Role        string
+	InvitedBy   sql.NullInt64
+	CreatedAt   int64
+	AvatarHue   int64
+	KratosID    sql.NullString
 }
 
 func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (int64, error) {
 	row := q.db.QueryRowContext(ctx, createUser,
 		arg.Username,
 		arg.DisplayName,
-		arg.PasswordHash,
 		arg.Role,
 		arg.InvitedBy,
-		arg.PasswordChangedAt,
 		arg.CreatedAt,
+		arg.AvatarHue,
+		arg.KratosID,
 	)
 	var id int64
 	err := row.Scan(&id)
@@ -53,7 +42,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (int64, 
 }
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, username, display_name, password_hash, role, locale, theme, avatar_hue, default_group_id, invited_by, password_changed_at, created_at, disabled_at, hide_obscure FROM users WHERE id = ?
+SELECT id, username, display_name, role, locale, theme, avatar_hue, default_group_id, invited_by, created_at, disabled_at, hide_obscure, kratos_id FROM users WHERE id = ?
 `
 
 func (q *Queries) GetUserByID(ctx context.Context, id int64) (User, error) {
@@ -63,23 +52,22 @@ func (q *Queries) GetUserByID(ctx context.Context, id int64) (User, error) {
 		&i.ID,
 		&i.Username,
 		&i.DisplayName,
-		&i.PasswordHash,
 		&i.Role,
 		&i.Locale,
 		&i.Theme,
 		&i.AvatarHue,
 		&i.DefaultGroupID,
 		&i.InvitedBy,
-		&i.PasswordChangedAt,
 		&i.CreatedAt,
 		&i.DisabledAt,
 		&i.HideObscure,
+		&i.KratosID,
 	)
 	return i, err
 }
 
 const getUserByUsername = `-- name: GetUserByUsername :one
-SELECT id, username, display_name, password_hash, role, locale, theme, avatar_hue, default_group_id, invited_by, password_changed_at, created_at, disabled_at, hide_obscure FROM users WHERE username = ?
+SELECT id, username, display_name, role, locale, theme, avatar_hue, default_group_id, invited_by, created_at, disabled_at, hide_obscure, kratos_id FROM users WHERE username = ?
 `
 
 // Case-insensitive: users.username is COLLATE NOCASE.
@@ -90,49 +78,18 @@ func (q *Queries) GetUserByUsername(ctx context.Context, username string) (User,
 		&i.ID,
 		&i.Username,
 		&i.DisplayName,
-		&i.PasswordHash,
 		&i.Role,
 		&i.Locale,
 		&i.Theme,
 		&i.AvatarHue,
 		&i.DefaultGroupID,
 		&i.InvitedBy,
-		&i.PasswordChangedAt,
 		&i.CreatedAt,
 		&i.DisabledAt,
 		&i.HideObscure,
+		&i.KratosID,
 	)
 	return i, err
-}
-
-const updateUserPassword = `-- name: UpdateUserPassword :exec
-UPDATE users SET password_hash = ?, password_changed_at = ? WHERE id = ?
-`
-
-type UpdateUserPasswordParams struct {
-	PasswordHash      string
-	PasswordChangedAt int64
-	ID                int64
-}
-
-func (q *Queries) UpdateUserPassword(ctx context.Context, arg UpdateUserPasswordParams) error {
-	_, err := q.db.ExecContext(ctx, updateUserPassword, arg.PasswordHash, arg.PasswordChangedAt, arg.ID)
-	return err
-}
-
-const updateUserPasswordHash = `-- name: UpdateUserPasswordHash :exec
-UPDATE users SET password_hash = ? WHERE id = ?
-`
-
-type UpdateUserPasswordHashParams struct {
-	PasswordHash string
-	ID           int64
-}
-
-// Rehash on login with new parameters; the password itself did not change.
-func (q *Queries) UpdateUserPasswordHash(ctx context.Context, arg UpdateUserPasswordHashParams) error {
-	_, err := q.db.ExecContext(ctx, updateUserPasswordHash, arg.PasswordHash, arg.ID)
-	return err
 }
 
 const updateUserProfile = `-- name: UpdateUserProfile :exec

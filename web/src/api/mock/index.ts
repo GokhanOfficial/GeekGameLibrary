@@ -1,14 +1,13 @@
 // In-browser mock of the /api/v1 backend, installed as a fetch shim.
 // Only imported when VITE_MOCK_API=1 (see main.tsx); production bundles exclude it.
 //
-// Flags via ?mock=<flag> (kept in sessionStorage): `setup` (fresh instance),
-// `setuptoken` (fresh instance that also asks for the setup token, value
-// "demo-setup-token"), `anon` (signed out), `large` (3000 games), `empty` (no
+// Flags via ?mock=<flag> (kept in sessionStorage): `anon` (signed out), `portal`
+// (central Kratos with an account portal), `large` (3000 games), `empty` (no
 // groups, no games), `user` (signed in as a regular user, no admin), `steamfail`
 // (Steam link returns an error), `envsync` (sync.interval locked by the
 // environment), `itadoff` (no ITAD key; Epic and Luna giveaways only), `freeoff`
 // (every giveaway source disabled), `nofree` (no active giveaways).
-// Groups, invites, admin and linking routes live in community.ts.
+// Groups, invites, admin and linking routes live in community.ts, sign-in in kratos.ts.
 import type {
   AccountStatus,
   DetailOwner,
@@ -28,6 +27,7 @@ import { STORES } from '../types'
 import { communityRoutes, STEAM_PENDING_KEY } from './community'
 import { giveawayRoutes } from './giveaways'
 import { err, notFound, type Body, type Result, type Route } from './http'
+import { kratosMock } from './kratos'
 import { libraryPage } from './library'
 import { matchingRoutes } from './matching'
 import {
@@ -122,15 +122,10 @@ export function installMockApi(): void {
     theme: 'system',
     avatarHue: 70,
     defaultGroupId: groups[0]?.id ?? null,
-    hasPassword: true,
     hideObscure: false,
   }
 
-  let needsSetup = flag === 'setup' || flag === 'setuptoken'
-  // ?mock=setuptoken simulates GGL_SETUP_TOKEN on the server: setup asks for it.
-  const setupTokenRequired = flag === 'setuptoken'
-  const SETUP_TOKEN = 'demo-setup-token'
-  let signedIn = flag === 'anon' || needsSetup ? false : true
+  let signedIn = flag !== 'anon'
   try {
     const stored = sessionStorage.getItem(SESSION_KEY)
     if (stored === '1') signedIn = true
@@ -280,46 +275,21 @@ export function installMockApi(): void {
   }
 
   const routes: Route[] = [
-    ['GET', /^\/setup\/status$/, () => ({ json: { needsSetup, setupTokenRequired: needsSetup && setupTokenRequired } })],
     [
-      'POST',
-      /^\/setup$/,
-      ({ body }) => {
-        if (!needsSetup) return { status: 409, json: err('already_set_up', 'This instance is already set up.') }
-        if (setupTokenRequired && body.setupToken !== SETUP_TOKEN) {
-          return {
-            status: 403,
-            json: err('setup_token_invalid', 'The setup token is missing or wrong.'),
-          }
-        }
-        needsSetup = false
-        me.username = String(body.username ?? 'admin')
-        me.displayName = String(body.displayName ?? me.username)
-        setSession(true)
-        return { status: 201, json: { user: me, csrfToken: 'mock-csrf-token' } }
-      },
-    ],
-    [
-      'POST',
-      /^\/auth\/login$/,
-      ({ body }) => {
-        if (!body.username || !body.password) {
-          return { status: 401, json: err('invalid_credentials', 'Wrong username or password') }
-        }
-        if (body.password === 'wrong') {
-          return { status: 401, json: err('invalid_credentials', 'Wrong username or password') }
-        }
-        setSession(true)
-        return { json: { user: me, csrfToken: 'mock-csrf-token' } }
-      },
+      'GET',
+      /^\/auth\/config$/,
+      () => ({
+        json: {
+          kratosPublicUrl: '/_auth',
+          portalSettingsUrl: flag === 'portal' ? 'https://auth.example.com/settings' : null,
+          inviteSignup: flag !== 'portal',
+        },
+      }),
     ],
     [
       'POST',
       /^\/auth\/logout$/,
-      () => {
-        setSession(false)
-        return { status: 204 }
-      },
+      () => ({ status: 204 }),
     ],
     [
       'GET',
@@ -522,8 +492,7 @@ export function installMockApi(): void {
       ({ body }) => {
         me.username = String(body.username ?? 'newcomer')
         me.displayName = String(body.displayName ?? me.username)
-        setSession(true)
-        return { status: 201, json: { user: me, csrfToken: 'mock-csrf-token' } }
+        return { status: 201, json: { user: me } }
       },
     ],
     [
@@ -553,7 +522,6 @@ export function installMockApi(): void {
       groups,
       accounts,
       flag,
-      setSession,
       simulateSync,
       nextAccountId: () => accountSeq++,
     }),
@@ -561,17 +529,19 @@ export function installMockApi(): void {
   routes.push(...matchingRoutes())
   routes.push(...giveawayRoutes(flag, scopeMembers))
 
-  const PUBLIC =/^\/(setup|auth\/login|auth\/me|invites\/)/
+  const PUBLIC = /^\/(auth\/|invites\/)/
+  const kratos = kratosMock({ signedIn: () => signedIn, setSession })
   const realFetch = window.fetch.bind(window)
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
   window.fetch = async (input, init) => {
     const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
     const url = new URL(raw, location.origin)
-    if (url.origin !== location.origin || !url.pathname.startsWith('/api/v1/')) {
+    const isKratos = url.pathname.startsWith('/_auth/')
+    if (url.origin !== location.origin || !(isKratos || url.pathname.startsWith('/api/v1/'))) {
       return realFetch(input, init)
     }
-    const path = url.pathname.slice('/api/v1'.length)
+    const path = url.pathname.slice((isKratos ? '/_auth' : '/api/v1').length)
     const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
     let body: Body = {}
     if (typeof init?.body === 'string' && init.body) {
@@ -582,6 +552,7 @@ export function installMockApi(): void {
       }
     }
     await sleep(40 + Math.random() * 80)
+    if (isKratos) return respond(kratos(method, path, url.searchParams, body))
 
     if (!signedIn && !PUBLIC.test(path)) {
       return respond({ status: 401, json: err('unauthenticated', 'Sign in required') })

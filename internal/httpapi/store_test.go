@@ -20,13 +20,16 @@ import (
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/accounts"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/auth"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/config"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/crypto"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db"
-	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/devseed"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/giveaways"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/imgproxy"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/invites"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/itad"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/kratos"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/kratos/kratostest"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/library"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/matching"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/stores"
@@ -58,7 +61,6 @@ type storeEnv struct {
 	db    *sql.DB
 	sync  *syncsvc.Service
 	keys  crypto.Keys
-	hash  *auth.Service
 	admin *client
 	bob   *client
 	adminID,
@@ -82,10 +84,6 @@ func newStoreEnvWithITAD(t *testing.T, client *itad.Client) *storeEnv {
 		t.Fatal(err)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	hasher, err := auth.NewHasher(auth.Params{Memory: 64, Iterations: 1, Parallelism: 1, SaltLen: 16, KeyLen: 32}, 4)
-	if err != nil {
-		t.Fatal(err)
-	}
 	keys, err := crypto.DeriveKeys(bytes.Repeat([]byte{7}, 32))
 	if err != nil {
 		t.Fatal(err)
@@ -96,11 +94,15 @@ func newStoreEnvWithITAD(t *testing.T, client *itad.Client) *storeEnv {
 	syncSvc := syncsvc.New(syncsvc.Options{DB: conn, Sealer: sealer, Registry: reg, Log: log})
 	t.Cleanup(syncSvc.Wait)
 	signer := imgproxy.NewSigner(keys.ImageSigning)
-	authSvc := auth.NewService(auth.ServiceDeps{DB: conn, Hasher: hasher, Limiter: auth.NewLoginLimiter(auth.DefaultLimiterConfig), Log: log})
+	authSvc := auth.NewService(auth.ServiceDeps{DB: conn, Log: log})
 	lib := library.New(conn, signer, nil)
+	k := kratostest.New(t)
+	kratosClient := kratos.NewClient(k.URL, nil)
 	srv := httptest.NewServer(NewHandler(Deps{
 		DB: conn, Log: log, BaseURL: "", Auth: authSvc,
-		Sessions: auth.NewSessions(conn, keys.CSRF, auth.SessionOptions{Log: log}),
+		Sessions: auth.NewSessions(authSvc, kratos.NewValidator(kratosClient, 0, nil), keys.CSRF, auth.SessionOptions{Log: log}),
+		Kratos:   config.KratosConfig{PublicURL: "/_auth", InternalURL: k.URL}, LoginLimiter: auth.NewLoginLimiter(auth.DefaultLimiterConfig),
+		Invites:  invites.New(invites.Deps{DB: conn, Auth: authSvc, Limiter: auth.NewLoginLimiter(auth.DefaultInviteLimiterConfig)}),
 		ClientIP: auth.NewClientIP(nil, false),
 		Store: StoreDeps{
 			Library:   lib,
@@ -113,23 +115,11 @@ func newStoreEnvWithITAD(t *testing.T, client *itad.Client) *storeEnv {
 	}))
 	t.Cleanup(srv.Close)
 
-	e := &storeEnv{srv: srv, db: conn, sync: syncSvc, keys: keys, hash: authSvc}
-	e.admin = newClient(t, srv)
-	if st, body, _ := e.admin.call("POST", "/api/v1/setup", map[string]string{"username": "admin", "displayName": "Admin", "password": "password-123"}); st != 201 {
-		t.Fatalf("setup %d %v", st, body)
-	}
+	e := &storeEnv{srv: srv, db: conn, sync: syncSvc, keys: keys}
+	e.admin = newSignedIn(t, srv, k, adminIdentity())
 	e.adminID = e.userID(t, "admin")
-	p, err := authSvc.PrepareUser(ctx, auth.NewUser{Username: "bob", DisplayName: "Bob", Password: "password-456", Role: auth.RoleUser})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if e.bobID, err = auth.InsertUser(ctx, sqlc.New(conn), p); err != nil {
-		t.Fatal(err)
-	}
-	e.bob = newClient(t, srv)
-	if st, body, _ := e.bob.call("POST", "/api/v1/auth/login", map[string]string{"username": "bob", "password": "password-456"}); st != 200 {
-		t.Fatalf("bob login %d %v", st, body)
-	}
+	e.bob = newSignedIn(t, srv, k, kratostest.Identity{Username: "bob", Name: "Bob", Email: "bob@example.com"})
+	e.bobID = e.userID(t, "bob")
 	return e
 }
 
@@ -155,8 +145,10 @@ func (c *client) raw(method, path string, body any, hdr ...string) (int, http.He
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if tok := c.cookie(auth.CSRFCookie); tok != "" {
-		req.Header.Set(auth.CSRFHeader, tok)
+	if method != "GET" {
+		if tok := c.csrfToken(); tok != "" {
+			req.Header.Set(auth.CSRFHeader, tok)
+		}
 	}
 	for i := 0; i+1 < len(hdr); i += 2 {
 		req.Header.Set(hdr[i], hdr[i+1])

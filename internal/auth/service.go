@@ -4,30 +4,18 @@ package auth
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
 	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
-	"strconv"
 	"time"
-
-	"modernc.org/sqlite"
-	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
 )
 
 var (
-	// ErrInvalidCredentials covers unknown user, wrong password and disabled
-	// account alike, so responses do not reveal which one applied.
-	ErrInvalidCredentials = errors.New("auth: invalid credentials")
-	// ErrAlreadySetUp means first-run setup was attempted after a user exists.
-	ErrAlreadySetUp = errors.New("auth: instance is already set up")
-	// ErrSetupTokenInvalid means the instance requires a setup token
-	// (GGL_SETUP_TOKEN) and the request carried none or a wrong one.
-	ErrSetupTokenInvalid = errors.New("auth: setup token missing or invalid")
+	// ErrNotFound means the resource does not exist or is not the caller's.
+	ErrNotFound = errors.New("auth: not found")
 	// ErrUsernameTaken means the username exists (case-insensitively).
 	ErrUsernameTaken = errors.New("auth: username taken")
 )
@@ -43,26 +31,19 @@ func (e *RateLimitedError) Error() string {
 
 // ServiceDeps are the collaborators of Service.
 type ServiceDeps struct {
-	DB      *sql.DB
-	Hasher  *Hasher
-	Limiter *LoginLimiter
-	Now     func() time.Time // defaults to time.Now
-	Log     *slog.Logger     // defaults to slog.Default()
-	// SetupToken, when non-empty, must accompany first-run setup.
-	SetupToken string
+	DB     *sql.DB
+	Admins AdminPolicy
+	Now    func() time.Time // defaults to time.Now
+	Log    *slog.Logger     // defaults to slog.Default()
 }
 
 // Service implements account operations. HTTP handlers stay thin and call it.
 type Service struct {
-	db      *sql.DB
-	q       *sqlc.Queries
-	hasher  *Hasher
-	limiter *LoginLimiter
-	now     func() time.Time
-	log     *slog.Logger
-
-	setupTokenHash [sha256.Size]byte // SHA-256 of the configured token; zero value unused
-	setupToken     bool
+	db     *sql.DB
+	q      *sqlc.Queries
+	admins AdminPolicy
+	now    func() time.Time
+	log    *slog.Logger
 }
 
 // NewService returns a Service.
@@ -73,269 +54,7 @@ func NewService(d ServiceDeps) *Service {
 	if d.Log == nil {
 		d.Log = slog.Default()
 	}
-	s := &Service{db: d.DB, q: sqlc.New(d.DB), hasher: d.Hasher, limiter: d.Limiter, now: d.Now, log: d.Log}
-	if d.SetupToken != "" {
-		s.setupToken, s.setupTokenHash = true, sha256.Sum256([]byte(d.SetupToken))
-	}
-	return s
-}
-
-// SetupTokenRequired reports whether first-run setup needs a setup token.
-func (s *Service) SetupTokenRequired() bool { return s.setupToken }
-
-// checkSetupToken compares the supplied token with the configured one. Both
-// sides are hashed first, so neither the length nor a matching prefix leaks
-// through timing. Guesses share one global budget in addition to the
-// per-IP one: an attacker cannot spread them over many addresses. The
-// returned attempt must be settled by the caller.
-func (s *Service) checkSetupToken(ip, token string) (*Attempt, error) {
-	att, retry, ok := s.limiter.begin(ipKey(ip), setupLimitKey)
-	if !ok {
-		return nil, &RateLimitedError{RetryAfter: retry}
-	}
-	got := sha256.Sum256([]byte(token))
-	if subtle.ConstantTimeCompare(got[:], s.setupTokenHash[:]) != 1 {
-		att.Fail()
-		return nil, ErrSetupTokenInvalid
-	}
-	return att, nil
-}
-
-// setupLimitKey is the limiter's username bucket for setup token guesses; '#'
-// cannot occur in usernames.
-const setupLimitKey = "#setup"
-
-// NewUser is the input for creating an account.
-type NewUser struct {
-	Username    string
-	DisplayName string
-	Password    string
-	Role        string // RoleAdmin or RoleUser
-	InvitedBy   *int64
-}
-
-// PrepareUser validates u and hashes the password, returning insert
-// parameters. Hashing is slow, so do it before opening a write transaction,
-// then call InsertUser inside it (for example together with consuming an
-// invite and joining a group).
-func (s *Service) PrepareUser(ctx context.Context, u NewUser) (sqlc.CreateUserParams, error) {
-	if err := ValidateUsername(u.Username); err != nil {
-		return sqlc.CreateUserParams{}, err
-	}
-	name, err := ValidateDisplayName(u.DisplayName)
-	if err != nil {
-		return sqlc.CreateUserParams{}, err
-	}
-	if err := ValidatePassword(u.Password); err != nil {
-		return sqlc.CreateUserParams{}, err
-	}
-	if u.Role != RoleAdmin && u.Role != RoleUser {
-		return sqlc.CreateUserParams{}, fmt.Errorf("auth: unknown role %q", u.Role)
-	}
-	hash, err := s.hasher.Hash(ctx, u.Password)
-	if err != nil {
-		return sqlc.CreateUserParams{}, err
-	}
-	now := s.now().Unix()
-	p := sqlc.CreateUserParams{
-		Username:          u.Username,
-		DisplayName:       name,
-		PasswordHash:      hash,
-		Role:              u.Role,
-		PasswordChangedAt: now,
-		CreatedAt:         now,
-	}
-	if u.InvitedBy != nil {
-		p.InvitedBy = sql.NullInt64{Int64: *u.InvitedBy, Valid: true}
-	}
-	return p, nil
-}
-
-// InsertUser inserts a prepared user with q (which may be bound to a
-// transaction) and returns its id. A duplicate username gives
-// ErrUsernameTaken.
-func InsertUser(ctx context.Context, q *sqlc.Queries, p sqlc.CreateUserParams) (int64, error) {
-	id, err := q.CreateUser(ctx, p)
-	if err != nil {
-		if isUniqueViolation(err) {
-			return 0, ErrUsernameTaken
-		}
-		return 0, fmt.Errorf("auth: insert user: %w", err)
-	}
-	return id, nil
-}
-
-func isUniqueViolation(err error) bool {
-	var se *sqlite.Error
-	return errors.As(err, &se) && (se.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE || se.Code() == sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY)
-}
-
-// NeedsSetup reports whether no user exists yet.
-func (s *Service) NeedsSetup(ctx context.Context) (bool, error) {
-	n, err := s.q.CountUsers(ctx)
-	if err != nil {
-		return false, fmt.Errorf("auth: count users: %w", err)
-	}
-	return n == 0, nil
-}
-
-// SetupInput is the first-run form.
-type SetupInput struct {
-	Username    string
-	DisplayName string
-	Password    string
-	// Token is the setup token; checked only when the instance has one.
-	Token string
-	// IP is the client address, for rate-limiting token guesses.
-	IP string
-}
-
-// Setup creates the first user as admin. The emptiness check and the insert
-// run in one immediate (write-locked) transaction, so concurrent attempts
-// cannot create two admins; every loser gets ErrAlreadySetUp.
-func (s *Service) Setup(ctx context.Context, in SetupInput) (sqlc.User, error) {
-	if needs, err := s.NeedsSetup(ctx); err != nil {
-		return sqlc.User{}, err
-	} else if !needs {
-		return sqlc.User{}, ErrAlreadySetUp // cheap early exit before hashing
-	}
-	if s.setupToken {
-		att, err := s.checkSetupToken(in.IP, in.Token)
-		if err != nil {
-			return sqlc.User{}, err
-		}
-		defer att.Succeed() // a correct token clears the global bucket
-	}
-	p, err := s.PrepareUser(ctx, NewUser{Username: in.Username, DisplayName: in.DisplayName, Password: in.Password, Role: RoleAdmin})
-	if err != nil {
-		return sqlc.User{}, err
-	}
-	var id int64
-	err = s.inTx(ctx, func(q *sqlc.Queries) error {
-		n, err := q.CountUsers(ctx)
-		if err != nil {
-			return fmt.Errorf("auth: count users: %w", err)
-		}
-		if n > 0 {
-			return ErrAlreadySetUp
-		}
-		id, err = InsertUser(ctx, q, p)
-		return err
-	})
-	if err != nil {
-		return sqlc.User{}, err
-	}
-	return s.User(ctx, id)
-}
-
-// Login checks a username and password for the client at ip. It applies the
-// login rate limit, spends equal time on unknown usernames, rejects disabled
-// accounts, and upgrades the stored hash when parameters changed.
-func (s *Service) Login(ctx context.Context, ip, username, password string) (sqlc.User, error) {
-	// The attempt is reserved before any hashing, so parallel requests count
-	// against the budget while still in flight, not only once they have failed.
-	att, retry, ok := s.limiter.Begin(ip, username)
-	if !ok {
-		return sqlc.User{}, &RateLimitedError{RetryAfter: retry}
-	}
-	defer att.Release() // no-op once settled; covers errors and a busy hasher
-	if len(password) > PasswordMaxBytes {
-		att.Fail()
-		return sqlc.User{}, ErrInvalidCredentials
-	}
-	var (
-		u     sqlc.User
-		found bool
-	)
-	if ValidateUsername(username) == nil {
-		var err error
-		u, err = s.q.GetUserByUsername(ctx, username)
-		switch {
-		case err == nil:
-			found = true
-		case !errors.Is(err, sql.ErrNoRows):
-			return sqlc.User{}, fmt.Errorf("auth: get user: %w", err)
-		}
-	}
-	if !found || u.PasswordHash == "" {
-		if err := s.hasher.VerifyDummy(ctx, password); err != nil {
-			return sqlc.User{}, err
-		}
-		att.Fail()
-		return sqlc.User{}, ErrInvalidCredentials
-	}
-	match, rehash, err := s.hasher.Verify(ctx, password, u.PasswordHash)
-	if err != nil {
-		return sqlc.User{}, fmt.Errorf("auth: verify password for user %d: %w", u.ID, err)
-	}
-	if !match {
-		att.Fail()
-		return sqlc.User{}, ErrInvalidCredentials
-	}
-	if u.DisabledAt.Valid {
-		return sqlc.User{}, ErrInvalidCredentials
-	}
-	att.Succeed()
-	if rehash {
-		s.upgradeHash(ctx, u.ID, password)
-	}
-	return u, nil
-}
-
-func (s *Service) upgradeHash(ctx context.Context, userID int64, password string) {
-	hash, err := s.hasher.Hash(ctx, password)
-	if err == nil {
-		err = s.q.UpdateUserPasswordHash(ctx, sqlc.UpdateUserPasswordHashParams{PasswordHash: hash, ID: userID})
-	}
-	if err != nil {
-		s.log.WarnContext(ctx, "password rehash failed", "user_id", userID, "err", err)
-	}
-}
-
-// ChangePassword verifies the current password, sets the new one and revokes
-// every other session of the user in the same transaction. Failed current
-// password checks count against the user's login rate limit bucket.
-func (s *Service) ChangePassword(ctx context.Context, p Principal, current, next string) error {
-	limitKey := "#" + strconv.FormatInt(p.UserID, 10) // '#' cannot occur in usernames
-	att, retry, ok := s.limiter.Begin("", limitKey)
-	if !ok {
-		return &RateLimitedError{RetryAfter: retry}
-	}
-	defer att.Release()
-	u, err := s.User(ctx, p.UserID)
-	if err != nil {
-		return err
-	}
-	if u.PasswordHash == "" {
-		return ErrPasswordNotSet
-	}
-	match := false
-	if len(current) <= PasswordMaxBytes {
-		match, _, err = s.hasher.Verify(ctx, current, u.PasswordHash)
-		if err != nil {
-			return fmt.Errorf("auth: verify password for user %d: %w", u.ID, err)
-		}
-	}
-	if !match {
-		att.Fail()
-		return ErrInvalidCredentials
-	}
-	att.Succeed()
-	if err := ValidatePassword(next); err != nil {
-		return err
-	}
-	hash, err := s.hasher.Hash(ctx, next)
-	if err != nil {
-		return err
-	}
-	return s.inTx(ctx, func(q *sqlc.Queries) error {
-		if err := q.UpdateUserPassword(ctx, sqlc.UpdateUserPasswordParams{
-			PasswordHash: hash, PasswordChangedAt: s.now().Unix(), ID: u.ID,
-		}); err != nil {
-			return fmt.Errorf("auth: update password: %w", err)
-		}
-		return revokeAll(ctx, q, u.ID, &p.SessionID)
-	})
+	return &Service{db: d.DB, q: sqlc.New(d.DB), admins: d.Admins, now: d.Now, log: d.Log}
 }
 
 // User returns a user by id, or ErrNotFound.

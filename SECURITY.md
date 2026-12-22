@@ -18,7 +18,7 @@ We aim to acknowledge reports promptly and coordinate a fix before public disclo
 
 ### In scope
 
-- Authentication, session handling, CSRF protection, cross-origin checks, and rate limiting.
+- Session validation against Ory Kratos, account linking, the `/_auth/` proxy, the bundled Kratos configuration, CSRF protection, cross-origin checks, and rate limiting.
 - Authorization boundaries (instance admin vs regular user, group owner vs member, non-member group isolation, hidden-game visibility).
 - Cryptographic handling of `GGL_MASTER_KEY`, derived subkeys, and encrypted database rows.
 - Signed image proxy (`/img/...`) signature validation, host allowlist, SSRF protection, and response limits.
@@ -41,8 +41,9 @@ GeekGameLibrary is designed so sensitive secrets are never stored in plaintext o
   - `pending_auth`: Short-lived (15-minute) in-flight link state such as PKCE verifiers, temporary device serials, and Steam OpenID nonces.
   - Unlinking a store account or deleting a user deletes its stored credentials immediately.
 - **Hashed (one-way):**
-  - User passwords are stored as **argon2id** PHC strings (`m=19 MiB`, `t=2`, `p=1`).
-  - Session tokens and invite tokens are stored only as **SHA-256** hashes; raw tokens are never stored in the database.
+  - Invite tokens are stored only as **SHA-256** hashes; raw tokens are never stored in the database or written to logs.
+- **Kept by Ory Kratos, not by GeekGameLibrary:**
+  - Passwords (argon2id in the bundled configuration), passkeys, two-step secrets, recovery codes and sessions. GeekGameLibrary stores only the identity id. Session cookies are held in memory as SHA-256 hashes for at most 20 seconds.
 - **Never stored:**
   - User store passwords (users always authenticate on the store's own website).
   - Decrypted credentials on disk.

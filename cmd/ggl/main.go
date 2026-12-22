@@ -26,7 +26,7 @@ import (
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/groups"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/httpapi"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/invites"
-	"github.com/GokhanOfficial/GeekGameLibrary/internal/oidc"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/kratos"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/settings"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/users"
 	"github.com/GokhanOfficial/GeekGameLibrary/web"
@@ -51,6 +51,8 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		return serve(getenv, stderr)
 	case "healthcheck":
 		return healthcheck(getenv, stderr)
+	case "link-user":
+		return linkUser(args[1:], getenv, stdout, stderr)
 	case "dev-seed": // hidden: gated by GGL_DEV_SEED=1, see devseed.go
 		return devSeed(getenv, stdout, stderr)
 	case "version", "--version", "-v":
@@ -72,9 +74,11 @@ func usage(w io.Writer) {
 Commands:
   serve        Run the server (default)
   healthcheck  Probe the local server's /healthz and exit 0 or 1
+  link-user    Link an existing user to a Kratos identity:
+               ggl link-user <username> <identity-id>
   version      Print the version
 
-Configuration is read from GGL_* environment variables; see .env.example.
+Configuration is read from environment variables; see .env.example.
 `)
 }
 
@@ -86,7 +90,7 @@ func newLogger(w io.Writer, format string) *slog.Logger {
 }
 
 func serve(getenv func(string) string, stderr io.Writer) int {
-	cfg, err := config.Load(getenv, config.Options{RequireMasterKey: true})
+	cfg, err := config.Load(getenv, config.Options{RequireMasterKey: true, RequireKratos: true})
 	if err != nil {
 		fmt.Fprintf(stderr, "ggl: configuration error: %v\n", err)
 		return 1
@@ -136,10 +140,6 @@ func runServer(ctx context.Context, cfg config.Config, getenv func(string) strin
 		return err
 	}
 
-	hasher, err := auth.NewHasher(auth.DefaultParams, auth.DefaultMaxConcurrentHashes)
-	if err != nil {
-		return err
-	}
 	limiter := auth.NewLoginLimiter(auth.DefaultLimiterConfig)
 	// Invalid invite-token attempts get a budget of their own, so spraying
 	// invite links cannot lock real users out of logging in.
@@ -150,16 +150,23 @@ func runServer(ctx context.Context, cfg config.Config, getenv func(string) strin
 	if cfg.TrustCFConnectingIP && len(cfg.TrustedProxies) == 0 {
 		log.Warn(config.EnvTrustCFConnectingIP + " has no effect while " + config.EnvTrustedProxies + " is empty")
 	}
-	if cfg.SetupToken == "" {
-		log.Info(config.EnvSetupToken + " is not set: whoever reaches this instance first can create the admin account")
+	if old := config.RemovedEnv(getenv); len(old) > 0 {
+		log.Warn("these variables no longer do anything and can be removed: sign-in is handled by Ory Kratos", "variables", strings.Join(old, ", "))
 	}
 	sessionOpts := auth.SessionOptions{Log: log}
 	if u, err := url.Parse(cfg.BaseURL); err == nil && cfg.BaseURL != "" {
-		sessionOpts.Secure = u.Scheme == "https"
 		sessionOpts.TrustedOrigins = []string{u.Scheme + "://" + u.Host}
 	}
 
-	authSvc := auth.NewService(auth.ServiceDeps{DB: conn, Hasher: hasher, Limiter: limiter, Log: log, SetupToken: cfg.SetupToken})
+	admins := auth.AdminPolicy{RoleName: cfg.Kratos.AdminRoleName, Emails: cfg.Kratos.AdminEmails}
+	authSvc := auth.NewService(auth.ServiceDeps{DB: conn, Admins: admins, Log: log})
+	kratosClient := kratos.NewClient(cfg.Kratos.InternalURL, nil)
+	inviteDeps := invites.Deps{DB: conn, Auth: authSvc, Limiter: inviteLimiter, BaseURL: cfg.BaseURL}
+	if cfg.Kratos.ProxyPath() != "" {
+		// Only the bundled Kratos takes sign-ups, and only through invites.
+		inviteDeps.Registrar = kratosClient
+	}
+	log.Info("sign-in through ory kratos", "public_url", cfg.Kratos.PublicURL, "proxied", cfg.Kratos.ProxyPath() != "")
 	settingsSvc, err := settings.New(conn, settings.Options{Getenv: getenv, Fixed: fixedSettings(cfg)})
 	if err != nil {
 		return fmt.Errorf("configuration error: %w", err)
@@ -169,38 +176,20 @@ func runServer(ctx context.Context, cfg config.Config, getenv func(string) strin
 		return err
 	}
 
-	var oidcSvc *oidc.Service
-	if cfg.OIDC.Enabled {
-		sealer, err := crypto.NewSealer(keys.TokenEncryption)
-		if err != nil {
-			return fmt.Errorf("oidc sealer: %w", err)
-		}
-		oidcSvc = oidc.New(oidc.Deps{
-			Config:  cfg.OIDC,
-			BaseURL: cfg.BaseURL,
-			DB:      conn,
-			Sealer:  sealer,
-			Log:     log,
-		})
-		log.Info("oidc enabled",
-			"provider", cfg.OIDC.ProviderName,
-			"issuer", cfg.OIDC.Issuer,
-			"auto_register", cfg.OIDC.AutoRegister,
-			"disable_local_login", cfg.OIDC.DisableLocalLogin,
-		)
-	}
-
 	handler := httpapi.NewHandler(httpapi.Deps{
 		DB:       conn,
 		Log:      log,
 		Dist:     web.Dist(),
 		BaseURL:  cfg.BaseURL,
 		Auth:     authSvc,
-		Sessions: auth.NewSessions(conn, keys.CSRF, sessionOpts),
+		Sessions: auth.NewSessions(authSvc, kratos.NewValidator(kratosClient, 0, nil), keys.CSRF, sessionOpts),
 		ClientIP: auth.NewClientIP(cfg.TrustedProxies, cfg.TrustCFConnectingIP),
-		OIDC:     oidcSvc,
+		Kratos:   cfg.Kratos,
+
+		LoginLimiter: limiter,
+
 		Groups:   groups.New(conn, nil),
-		Invites:  invites.New(invites.Deps{DB: conn, Auth: authSvc, Limiter: inviteLimiter, BaseURL: cfg.BaseURL}),
+		Invites:  invites.New(inviteDeps),
 		Users:    users.New(conn, nil).WithAccountUnlinker(store.deps.Accounts),
 		Settings: settingsSvc,
 		Store:    store.deps,

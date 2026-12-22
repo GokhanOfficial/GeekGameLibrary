@@ -37,7 +37,6 @@ export function useUpdateAdminUser() {
           u.id === id
             ? {
                 ...u,
-                ...(body.role ? { role: body.role } : {}),
                 ...(body.disabled !== undefined ? { disabled: body.disabled } : {}),
               }
             : u,

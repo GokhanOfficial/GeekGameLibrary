@@ -4,6 +4,7 @@ import { ToastProvider } from '@/components/ui/toast'
 import { cssVars } from '@/lib/members'
 import { useApplyUserPreferences } from '@/lib/preferences'
 import { Rail } from './Rail'
+import { SessionBanner } from './SessionBanner'
 
 /** Authenticated layout: rail on the left (bottom bar on mobile), page content on the right. */
 export function AppShell() {
@@ -32,6 +33,7 @@ function Shell({ user, libraries, scope }: ShellProps) {
       <main id="main">
         <Outlet />
       </main>
+      <SessionBanner />
     </div>
   )
 }

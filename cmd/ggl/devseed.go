@@ -39,7 +39,7 @@ func devSeed(getenv func(string) string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "ggl dev-seed: %v\n", err)
 		return 1
 	}
-	// The first existing user (the admin created by setup) joins the data.
+	// The first existing user (whoever signed in first) joins the data.
 	var base int64
 	err = conn.QueryRowContext(ctx, `SELECT id FROM users ORDER BY id LIMIT 1`).Scan(&base)
 	if err != nil && err != sql.ErrNoRows { //nolint:errorlint // sentinel

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/kratos/kratostest"
 )
 
 func toJSON(v any) string {
@@ -32,10 +34,6 @@ func TestAdminUsersListPatchDelete(t *testing.T) {
 	}
 
 	// Guards.
-	st, body, _ = w.admin.call("PATCH", "/api/v1/admin/users/"+adminID, map[string]any{"role": "user"})
-	if st != 409 || errCode(body) != "last_admin" {
-		t.Fatalf("demote last admin = %d %v", st, body)
-	}
 	st, body, _ = w.admin.call("PATCH", "/api/v1/admin/users/"+adminID, map[string]any{"disabled": true})
 	if st != 409 || errCode(body) != "cannot_disable_self" {
 		t.Fatalf("disable self = %d %v", st, body)
@@ -44,70 +42,92 @@ func TestAdminUsersListPatchDelete(t *testing.T) {
 	if st != 409 || errCode(body) != "cannot_delete_self" {
 		t.Fatalf("delete self = %d %v", st, body)
 	}
-	if st, body, _ = w.admin.call("PATCH", "/api/v1/admin/users/"+bobID, map[string]any{"role": "root"}); st != 400 || errCode(body) != "role_invalid" {
-		t.Fatalf("bad role = %d %v", st, body)
+	// Roles come from the identity, so the panel cannot hand them out.
+	for _, field := range []string{"password", "role"} {
+		if st, body, _ = w.admin.call("PATCH", "/api/v1/admin/users/"+bobID, map[string]any{field: "admin"}); st != 400 || errCode(body) != "unknown_field" {
+			t.Fatalf("patch %s = %d %v", field, st, body)
+		}
 	}
-	if st, body, _ = w.admin.call("PATCH", "/api/v1/admin/users/"+bobID, map[string]any{"password": "x"}); st != 400 || errCode(body) != "unknown_field" {
-		t.Fatalf("unknown field = %d %v", st, body)
-	}
-	if st, _, _ = w.admin.call("PATCH", "/api/v1/admin/users/9999", map[string]any{"role": "user"}); st != 404 {
+	if st, _, _ = w.admin.call("PATCH", "/api/v1/admin/users/9999", map[string]any{"disabled": true}); st != 404 {
 		t.Fatalf("unknown user = %d", st)
 	}
-
-	// Promote bob, then the original admin can be demoted by bob, but bob is last.
-	st, body, _ = w.admin.call("PATCH", "/api/v1/admin/users/"+bobID, map[string]any{"role": "admin"})
-	if st != 200 || body["user"].(map[string]any)["role"] != "admin" {
-		t.Fatalf("promote = %d %v", st, body)
-	}
-	if st, _, _ = bob.call("GET", "/api/v1/admin/users", nil); st != 200 {
-		t.Fatalf("promoted user is not admin on the next request: %d", st)
-	}
-	if st, _, _ = bob.call("PATCH", "/api/v1/admin/users/"+adminID, map[string]any{"role": "user"}); st != 200 {
-		t.Fatalf("demote original admin = %d", st)
-	}
-	if st, _, _ = w.admin.call("GET", "/api/v1/admin/users", nil); st != 403 {
-		t.Fatalf("demoted admin still has access: %d", st)
-	}
-	st, body, _ = bob.call("PATCH", "/api/v1/admin/users/"+bobID, map[string]any{"role": "user"})
-	if st != 409 || errCode(body) != "last_admin" {
-		t.Fatalf("demote only admin = %d %v", st, body)
-	}
-	st, body, _ = bob.call("DELETE", "/api/v1/admin/users/"+adminID, nil)
-	if st != 204 {
+	if st, body, _ = w.admin.call("DELETE", "/api/v1/admin/users/"+bobID, nil); st != 204 {
 		t.Fatalf("delete user = %d %v", st, body)
 	}
-	if st, _, _ = w.admin.call("GET", "/api/v1/auth/me", nil); st != 401 {
-		t.Fatalf("deleted user's session still valid: %d", st)
+	// The identity still exists in Kratos, so signing in starts over with an
+	// empty account; nothing of the deleted one comes back.
+	if st, body, _ = bob.call("GET", "/api/v1/auth/me", nil); st != 200 {
+		t.Fatalf("signing in after deletion = %d %v", st, body)
+	}
+	_, body, _ = w.admin.call("GET", "/api/v1/admin/users", nil)
+	if again := body["users"].([]any)[1].(map[string]any); again["invitedBy"] != nil {
+		t.Fatalf("deleted user came back: %v", again)
 	}
 }
 
-func TestDisablingUserRevokesSessionsAndBlocksLogin(t *testing.T) {
+func TestAdminRoleFollowsTheIdentity(t *testing.T) {
+	w := newWorld(t)
+	setRole := func(identityID string, role any) {
+		w.kratos.Update(identityID, func(i *kratostest.Identity) { i.Metadata = map[string]any{"role": role} })
+	}
+	adminOK := func(identityID string) bool {
+		t.Helper()
+		c := newClient(t, w.srv) // a new session, so the cache does not matter
+		c.useSession(w.kratos.SignIn(identityID))
+		st, body, _ := c.call("GET", "/api/v1/admin/users", nil)
+		if st != 200 && (st != 403 || errCode(body) != "forbidden") {
+			t.Fatalf("admin list = %d %v", st, body)
+		}
+		return st == 200
+	}
+	bob := w.kratos.AddIdentity(kratostest.Identity{Username: "bob", Email: "bob@example.com", Verified: true})
+	if adminOK(bob) {
+		t.Fatal("identity without a role is an admin")
+	}
+	for _, role := range []any{"user", "Admin", "administrator", "", nil, true, []string{"admin"}} {
+		if setRole(bob, role); adminOK(bob) {
+			t.Fatalf("role %#v grants admin", role)
+		}
+	}
+	if setRole(bob, "admin"); !adminOK(bob) {
+		t.Fatal("role admin does not grant admin")
+	}
+	if setRole(bob, "user"); adminOK(bob) {
+		t.Fatal("admin survived losing the role")
+	}
+}
+
+func TestDisablingUserLocksThemOut(t *testing.T) {
 	w := newWorld(t)
 	bob := w.newUser("bob")
 	bobID := userID(t, bob)
-	second := newClient(t, w.srv)
-	if st, _, _ := second.call("POST", "/api/v1/auth/login", map[string]string{"username": "bob", "password": "password-123"}); st != 200 {
-		t.Fatal("second login")
-	}
 
 	st, body, _ := w.admin.call("PATCH", "/api/v1/admin/users/"+bobID, map[string]any{"disabled": true})
-	u := body["user"].(map[string]any)
+	u, _ := body["user"].(map[string]any)
 	if st != 200 || u["disabled"] != true || u["disabledAt"] == nil {
 		t.Fatalf("disable = %d %v", st, body)
 	}
+	second := newClient(t, w.srv)
+	if st, _, _ = second.signIn("bob", testPassword); st != 200 {
+		t.Fatalf("kratos sign in = %d", st)
+	}
 	for _, c := range []*client{bob, second} {
-		if st, _, _ := c.call("GET", "/api/v1/auth/me", nil); st != 401 {
-			t.Fatalf("session survived disable: %d", st)
+		if st, body, _ = c.call("GET", "/api/v1/auth/me", nil); st != 403 || errCode(body) != "account_disabled" {
+			t.Fatalf("disabled user = %d %v", st, body)
+		}
+		if st, _, _ = c.call("POST", "/api/v1/groups", map[string]string{"name": "x"}); st != 403 {
+			t.Fatalf("disabled user mutation = %d", st)
 		}
 	}
-	if st, body, _ := newClient(t, w.srv).call("POST", "/api/v1/auth/login", map[string]string{"username": "bob", "password": "password-123"}); st != 401 {
-		t.Fatalf("disabled login = %d %v", st, body)
+	// They can still sign out.
+	if st, _, _ = second.call("POST", "/api/v1/auth/logout", nil); st != 204 {
+		t.Fatalf("disabled logout = %d", st)
 	}
 	if st, _, _ = w.admin.call("PATCH", "/api/v1/admin/users/"+bobID, map[string]any{"disabled": false}); st != 200 {
 		t.Fatal("enable")
 	}
-	if st, _, _ := newClient(t, w.srv).call("POST", "/api/v1/auth/login", map[string]string{"username": "bob", "password": "password-123"}); st != 200 {
-		t.Fatalf("login after enable = %d", st)
+	if got := userID(t, bob); got != bobID {
+		t.Fatalf("enabled again as user %s, want %s", got, bobID)
 	}
 }
 

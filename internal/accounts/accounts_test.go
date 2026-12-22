@@ -99,7 +99,7 @@ func newEnv(t *testing.T, store stores.Store, mode stores.LinkMode) *env {
 		t.Fatal(err)
 	}
 	for _, u := range []string{"alice", "bob"} {
-		if _, err := conn.Exec(`INSERT INTO users (username, display_name, password_hash, password_changed_at, created_at) VALUES (?, ?, 'x', 1, 1)`, u, u); err != nil {
+		if _, err := conn.Exec(`INSERT INTO users (username, display_name, created_at) VALUES (?, ?, 1)`, u, u); err != nil {
 			t.Fatal(err)
 		}
 	}

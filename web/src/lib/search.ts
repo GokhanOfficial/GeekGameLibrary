@@ -84,6 +84,27 @@ export function validateAdminSearch(raw: Record<string, unknown>): AdminSearch {
   return tab === 'invites' || tab === 'settings' || tab === 'sync' || tab === 'matching' ? { tab } : {}
 }
 
+/** `/login` search: where to go after signing in. */
+export type LoginSearch = { redirect?: string }
+
+export function validateLoginSearch(raw: Record<string, unknown>): LoginSearch {
+  const redirect = internalPath(raw.redirect)
+  return redirect ? { redirect } : {}
+}
+
+/** Accepts only a path on this site, so a crafted login link cannot send people elsewhere. */
+export function internalPath(raw: unknown): string | null {
+  if (typeof raw !== 'string' || !raw.startsWith('/') || raw === '/') return null
+  let url: URL
+  try {
+    url = new URL(raw, 'https://internal.invalid')
+  } catch {
+    return null
+  }
+  if (url.origin !== 'https://internal.invalid' || url.pathname.startsWith('//') || url.pathname === '/login') return null
+  return url.pathname + url.search + url.hash
+}
+
 /** Flat `k=v` query strings; arrays are comma separated (no JSON in URLs). */
 export function parseSearch(search: string): Record<string, unknown> {
   const out: Record<string, unknown> = {}

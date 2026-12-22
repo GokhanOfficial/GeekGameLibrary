@@ -53,7 +53,7 @@ func (f *fx) exec(q string, args ...any) int64 {
 }
 
 func (f *fx) user(name string) int64 {
-	return f.exec(`INSERT INTO users (username, display_name, password_hash, avatar_hue, password_changed_at, created_at) VALUES (?, ?, 'x', 10, 1, 1)`, name, strings.ToUpper(name[:1])+name[1:])
+	return f.exec(`INSERT INTO users (username, display_name, avatar_hue, created_at) VALUES (?, ?, 10, 1)`, name, strings.ToUpper(name[:1])+name[1:])
 }
 
 func (f *fx) group(name string, owner int64, members ...int64) int64 {

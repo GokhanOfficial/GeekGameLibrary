@@ -1,3 +1,4 @@
+import type { SessionState } from '@/lib/session-state'
 import type { ApiErrorBody } from './types'
 
 const BASE = '/api/v1'
@@ -16,23 +17,24 @@ export class ApiError extends Error {
   }
 }
 
-// The CSRF cookie is httpOnly-capable and its name differs between http and
-// https (`ggl_csrf` vs `__Host-ggl_csrf`), so the token is kept in memory only:
-// taken from the `csrfToken` field of the session responses and refreshed
-// through GET /auth/me when it is missing or the server rejects it.
+// The CSRF token belongs to the Kratos session and is kept in memory only: read
+// from GET /auth/me and refreshed there when it is missing or rejected.
 let csrfToken: string | null = null
-let onUnauthorized: (() => void) | null = null
+let onSession: ((state: SessionState) => void) | null = null
 let csrfRefresher: (() => Promise<string | null>) | null = null
 
-/** Remembers the CSRF token from `/auth/me`, login, setup or invite sign-up. */
+/** Remembers the CSRF token from `/auth/me`. */
 export function setCsrfToken(token: string | null) {
   csrfToken = token
 }
 
-/** Called when a request other than the session probe returns 401. */
-export function setUnauthorizedHandler(handler: (() => void) | null) {
-  onUnauthorized = handler
+/** Called with what each answer says about the session. */
+export function setSessionHandler(handler: ((state: SessionState) => void) | null) {
+  onSession = handler
 }
+
+// The session exists but cannot be used; signing in again explains why.
+const UNUSABLE = new Set(['second_factor_required', 'account_disabled', 'account_link_conflict'])
 
 /** Fetches a fresh token from `/auth/me`; `null` when there is no session. */
 export function setCsrfRefresher(refresher: (() => Promise<string | null>) | null) {
@@ -56,7 +58,7 @@ type RequestOptions = {
   method?: string
   body?: unknown
   signal?: AbortSignal
-  /** Do not trigger the global 401 handler (used by the session probe and login forms). */
+  /** Do not report a 401 to the session handler (used by the session probe and sign-up). */
   quiet401?: boolean
   /** Marks the single retry after a refreshed CSRF token. */
   retriedCsrf?: boolean
@@ -83,13 +85,18 @@ async function send(path: string, method: string, opts: RequestOptions, token: s
   const headers: Record<string, string> = { Accept: 'application/json' }
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json'
   if (token) headers['X-CSRF-Token'] = token
-  return fetch(BASE + path, {
-    method,
-    headers,
-    credentials: 'same-origin',
-    body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
-    signal: opts.signal,
-  })
+  try {
+    return await fetch(BASE + path, {
+      method,
+      headers,
+      credentials: 'same-origin',
+      body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+      signal: opts.signal,
+    })
+  } catch (err) {
+    if (!opts.signal?.aborted) onSession?.('unreachable')
+    throw err
+  }
 }
 
 async function parseBody<T>(res: Response): Promise<T> {
@@ -106,7 +113,10 @@ export async function api<T>(path: string, opts: RequestOptions = {}): Promise<T
   let token = unsafe ? (csrfToken ?? (await refreshCsrfToken())) : null
 
   let res = await send(path, method, opts, token)
-  if (res.ok) return parseBody<T>(res)
+  if (res.ok) {
+    onSession?.('ok')
+    return parseBody<T>(res)
+  }
 
   let error = await parseError(res)
   // A stale token is recoverable: refresh once from /auth/me and replay the request.
@@ -120,7 +130,8 @@ export async function api<T>(path: string, opts: RequestOptions = {}): Promise<T
     }
   }
 
-  if (error.status === 401 && !opts.quiet401) onUnauthorized?.()
+  if (error.code === 'auth_unavailable') onSession?.('unreachable')
+  else if ((error.status === 401 && !opts.quiet401) || UNUSABLE.has(error.code)) onSession?.('ended')
   throw error
 }
 

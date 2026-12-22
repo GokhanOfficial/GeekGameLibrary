@@ -45,7 +45,7 @@ func newEnv(t *testing.T) *env {
 func (e *env) user(name string) int64 {
 	e.t.Helper()
 	id, err := e.q.CreateUser(context.Background(), sqlc.CreateUserParams{
-		Username: name, DisplayName: name, PasswordHash: "x", Role: "user", PasswordChangedAt: 1, CreatedAt: 1,
+		Username: name, DisplayName: name, Role: "user", CreatedAt: 1,
 	})
 	if err != nil {
 		e.t.Fatal(err)

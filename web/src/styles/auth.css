@@ -1,4 +1,4 @@
-/* Auth pages: setup, login, invite. Same surfaces and tokens as the app. */
+/* Auth pages: login, invite. Same surfaces and tokens as the app. */
 
 .auth {
   min-height: 100vh;
@@ -87,47 +87,85 @@
   gap: 8px;
   flex-wrap: wrap;
 }
-.auth-oidc {
-  display: grid;
-  gap: 10px;
+.auth-tabs {
+  margin-bottom: 2px;
 }
-.auth-oidc-hint {
-  margin: 0;
-  font-size: 13px;
-  color: var(--dim);
+.auth-tabs .pill {
+  flex: 1;
+  justify-content: center;
   text-align: center;
 }
-.auth-divider {
-  display: flex;
-  align-items: center;
-  gap: 12px;
+.auth-hint {
+  margin: 0;
   color: var(--dim);
-  font-size: 12.5px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-.auth-divider::before,
-.auth-divider::after {
-  content: '';
-  flex: 1;
-  height: 1px;
-  background: var(--line);
-}
-.auth-oidc-badge {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 12px 16px;
-  border-radius: var(--r-md);
-  background: var(--surface);
-  border: 1px solid var(--line);
   font-size: 13.5px;
 }
-.auth-oidc-badge strong {
-  font-weight: 800;
+.auth-link {
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-weight: 700;
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
 }
-.auth-oidc-badge span {
-  color: var(--dim);
+.auth-link:focus-visible {
+  outline: 2px solid var(--cursor);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+/* Session banner: floats over the page, which stays usable underneath. */
+.session-banner {
+  position: fixed;
+  z-index: 70;
+  top: 14px;
+  left: 50%;
+  translate: -50% 0;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  padding: 10px 12px 10px 18px;
+  border-radius: var(--r-md);
+  border: 1.5px solid color-mix(in oklab, var(--danger) 45%, var(--line));
+  background: color-mix(in oklab, var(--danger) 10%, var(--surface));
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.18);
+}
+.session-banner p {
+  margin: 0;
+  font-weight: 700;
+  font-size: 13.5px;
+}
+
+/* Security settings */
+.totp-setup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 18px;
+}
+.totp-setup img {
+  border-radius: var(--r-md);
+  background: #fff;
+}
+.totp-setup .form-stack {
+  flex: 1 1 260px;
+  max-width: 420px;
+}
+.recovery-codes {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+  gap: 6px 14px;
+  margin: 0;
+  padding: 14px 18px;
+  list-style: none;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+.recovery-codes code {
+  font-size: 14px;
 }

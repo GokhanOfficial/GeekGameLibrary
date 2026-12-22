@@ -22,6 +22,7 @@ import (
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/auth"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/groups"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/kratos"
 )
 
 // Invite kinds.
@@ -49,10 +50,19 @@ const (
 	tokenLen            = 43 // unpadded base64url of 32 bytes
 )
 
+// Registrar creates the identity behind an invited account. kratos.Client
+// implements it.
+type Registrar interface {
+	Register(ctx context.Context, in kratos.Registration) (identityID string, err error)
+}
+
 // Deps are the collaborators of Service.
 type Deps struct {
 	DB   *sql.DB
 	Auth *auth.Service
+	// Registrar is nil when accounts are created elsewhere (a central Kratos):
+	// invite links then only work for people who can already sign in.
+	Registrar Registrar
 	// Limiter budgets invalid-invite attempts per client IP. It must not be the
 	// login limiter, so spraying invite tokens cannot lock logins out.
 	Limiter *auth.LoginLimiter
@@ -65,6 +75,7 @@ type Service struct {
 	db      *sql.DB
 	q       *sqlc.Queries
 	auth    *auth.Service
+	reg     Registrar
 	limiter *auth.LoginLimiter
 	baseURL string
 	now     func() time.Time
@@ -76,7 +87,7 @@ func New(d Deps) *Service {
 		d.Now = time.Now
 	}
 	return &Service{
-		db: d.DB, q: sqlc.New(d.DB), auth: d.Auth, limiter: d.Limiter,
+		db: d.DB, q: sqlc.New(d.DB), auth: d.Auth, reg: d.Registrar, limiter: d.Limiter,
 		baseURL: strings.TrimRight(d.BaseURL, "/"), now: d.Now,
 	}
 }
@@ -464,35 +475,39 @@ func (s *Service) Accept(ctx context.Context, ip string, userID int64, token str
 type SignupInput struct {
 	Username    string
 	DisplayName string
+	Email       string
 	Password    string
 }
 
-// Signup creates an account from an invite and, for group invites, joins the
-// group. Everything (use count, user, membership) commits or rolls back
-// together, so a taken username never spends a use. The invite is checked
-// before the password is hashed so invalid links cannot force hashing work.
+// SignupAllowed reports whether invite links can create accounts.
+func (s *Service) SignupAllowed() bool { return s.reg != nil }
+
+// Signup registers an identity from an invite, creates its user and, for group
+// invites, joins the group. The use is spent before Kratos is called, so
+// parallel sign-ups cannot exceed max_uses, and given back when the
+// registration fails, so a taken username or a weak password never costs one.
+// Kratos is only reached with a valid invite. The caller still has to sign in.
 func (s *Service) Signup(ctx context.Context, ip, token string, in SignupInput) (_ sqlc.User, err error) {
+	if s.reg == nil {
+		return sqlc.User{}, apierr.Forbidden("registration_disabled", "Accounts are managed by the sign-in service. Sign in to use this invite.")
+	}
 	att, err := s.begin(ip)
 	if err != nil {
 		return sqlc.User{}, err
 	}
 	defer func() { settle(att, err) }()
-	pre, ok, err := s.find(ctx, s.q, token)
-	if err != nil {
+
+	if row, ok, err := s.find(ctx, s.q, token); err != nil {
 		return sqlc.User{}, err
-	}
-	if !ok || !pre.valid(s.now()) {
+	} else if !ok || !row.valid(s.now()) {
 		return sqlc.User{}, errInvalid()
 	}
-	nu := auth.NewUser{Username: in.Username, DisplayName: in.DisplayName, Password: in.Password, Role: auth.RoleUser}
-	if pre.CreatedBy.Valid {
-		nu.InvitedBy = &pre.CreatedBy.Int64
-	}
-	params, err := s.auth.PrepareUser(ctx, nu)
+	reg, err := s.validateSignup(ctx, in)
 	if err != nil {
 		return sqlc.User{}, err
 	}
-	var user sqlc.User
+
+	var inv inviteRow
 	err = s.inTx(ctx, func(q *sqlc.Queries) error {
 		row, ok, err := s.find(ctx, q, token)
 		if err != nil {
@@ -501,15 +516,33 @@ func (s *Service) Signup(ctx context.Context, ip, token string, in SignupInput) 
 		if !ok || !row.valid(s.now()) {
 			return errInvalid()
 		}
-		if err := s.consume(ctx, q, row.ID); err != nil {
-			return err
+		inv = row
+		return s.consume(ctx, q, row.ID)
+	})
+	if err != nil {
+		return sqlc.User{}, err
+	}
+
+	identityID, err := s.reg.Register(ctx, reg)
+	if err != nil {
+		// The refund must survive a client that hung up meanwhile.
+		if rerr := s.q.RefundInvite(context.WithoutCancel(ctx), inv.ID); rerr != nil {
+			return sqlc.User{}, fmt.Errorf("invites: refund: %w", errors.Join(rerr, err))
 		}
-		id, err := auth.InsertUser(ctx, q, params)
+		return sqlc.User{}, registerError(err)
+	}
+
+	// From here on the identity exists, so finish even if the client is gone.
+	// Should this fail, the person can still sign in and gets a plain account.
+	ctx = context.WithoutCancel(ctx)
+	var user sqlc.User
+	err = s.inTx(ctx, func(q *sqlc.Queries) error {
+		id, err := s.auth.InsertIdentityUser(ctx, q, kratos.Identity{ID: identityID, Email: reg.Email, Username: reg.Username, Name: reg.Name}, nullToPtr(inv.CreatedBy))
 		if err != nil {
 			return err
 		}
-		if row.Kind == KindGroup {
-			if err := groups.Join(ctx, q, row.GroupID.Int64, id, groups.RoleMember, s.now()); err != nil {
+		if inv.Kind == KindGroup {
+			if err := groups.Join(ctx, q, inv.GroupID.Int64, id, groups.RoleMember, s.now()); err != nil {
 				return err
 			}
 		}
@@ -523,6 +556,51 @@ func (s *Service) Signup(ctx context.Context, ip, token string, in SignupInput) 
 		return sqlc.User{}, err
 	}
 	return user, nil
+}
+
+func (s *Service) validateSignup(ctx context.Context, in SignupInput) (kratos.Registration, error) {
+	if err := auth.ValidateUsername(in.Username); err != nil {
+		return kratos.Registration{}, err
+	}
+	name, err := auth.ValidateDisplayName(in.DisplayName)
+	if err != nil {
+		return kratos.Registration{}, err
+	}
+	email := strings.TrimSpace(in.Email)
+	if len(email) > 320 || !strings.Contains(email, "@") {
+		return kratos.Registration{}, errEmail()
+	}
+	if err := auth.ValidatePassword(in.Password); err != nil {
+		return kratos.Registration{}, err
+	}
+	switch _, err := s.q.GetUserByUsername(ctx, in.Username); {
+	case err == nil:
+		return kratos.Registration{}, auth.ErrUsernameTaken
+	case !errors.Is(err, sql.ErrNoRows):
+		return kratos.Registration{}, fmt.Errorf("invites: check username: %w", err)
+	}
+	return kratos.Registration{Email: email, Username: in.Username, Name: name, Password: in.Password}, nil
+}
+
+func errEmail() error {
+	return &auth.ValidationError{Field: "email", Code: "email_invalid", Message: "Enter a valid email address."}
+}
+
+// registerError translates a Kratos refusal to an API error.
+func registerError(err error) error {
+	switch {
+	case errors.Is(err, kratos.ErrIdentityExists):
+		return apierr.Conflict("account_exists", "An account with this email or username already exists.")
+	case errors.Is(err, kratos.ErrEmailInvalid):
+		return errEmail()
+	case errors.Is(err, kratos.ErrPasswordRejected):
+		return &auth.ValidationError{Field: "password", Code: "password_rejected", Message: "This password is not allowed. Choose a different one."}
+	case errors.Is(err, kratos.ErrRegistrationDisabled):
+		return apierr.Forbidden("registration_disabled", "The sign-in service does not accept new accounts.")
+	case errors.Is(err, kratos.ErrRegistrationRejected):
+		return &auth.ValidationError{Field: "username", Code: "registration_rejected", Message: "The sign-in service rejected these details."}
+	}
+	return err
 }
 
 func (s *Service) inTx(ctx context.Context, fn func(q *sqlc.Queries) error) error {
