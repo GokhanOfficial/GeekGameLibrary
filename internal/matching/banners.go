@@ -11,6 +11,15 @@ import (
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
 )
 
+const (
+	// bannerRetry is how long a game whose lookup failed waits. It leaves the
+	// front of the queue meanwhile, so it cannot hold back the others.
+	bannerRetry = 6 * time.Hour
+	// maxBannerFailures lookups failing in a row count as an outage and end
+	// the pass.
+	maxBannerFailures = 3
+)
+
 // SteamGridDB is the part of the SteamGridDB client the matcher uses to enrich
 // horizontal game banners (920x430 / 460x215 static grids).
 type SteamGridDB interface {
@@ -58,8 +67,9 @@ func (s *Service) ResetBanners(ctx context.Context) (int64, error) {
 }
 
 // RefreshBanners fetches horizontal banners from SteamGridDB for games that
-// have not been checked yet or whose check is older than MetadataMaxAge. It
-// returns how many games received a SteamGridDB banner.
+// have not been checked yet or whose check is older than MetadataMaxAge. A
+// failed lookup postpones that game only. It returns how many games received a
+// SteamGridDB banner, and an error when SteamGridDB seems to be down.
 func (s *Service) RefreshBanners(ctx context.Context) (int, error) {
 	if !s.SteamGridDBEnabled() {
 		return 0, nil
@@ -99,35 +109,9 @@ func (s *Service) bannerBatch(ctx context.Context) (updated, listed int, err err
 		return 0, 0, nil
 	}
 
-	var steamIDs []string
-	for _, r := range rows {
-		if r.SteamAppID != "" {
-			steamIDs = append(steamIDs, r.SteamAppID)
-		}
-	}
-	bySteam := map[string]string{}
-	if len(steamIDs) > 0 {
-		bySteam, err = s.sgdb.BannersBySteamIDs(ctx, steamIDs)
-		if err != nil {
-			return 0, 0, err
-		}
-	}
-
-	resolved := make(map[int64]string, len(rows))
-	for _, r := range rows {
-		if r.SteamAppID != "" {
-			if u := bySteam[r.SteamAppID]; u != "" {
-				resolved[r.ID] = u
-				continue
-			}
-		}
-		u, err := s.sgdb.BannerByTitle(ctx, r.Title)
-		if err != nil {
-			return 0, 0, err
-		}
-		if u != "" {
-			resolved[r.ID] = u
-		}
+	found, outage := s.lookupBanners(ctx, rows)
+	if ctx.Err() != nil {
+		return 0, 0, ctx.Err()
 	}
 
 	s.mu.Lock()
@@ -143,8 +127,13 @@ func (s *Service) bannerBatch(ctx context.Context) (updated, listed int, err err
 	defer func() { _ = tx.Rollback() }()
 	q := sqlc.New(tx)
 	at := sql.NullInt64{Int64: now.Unix(), Valid: true}
+	retry := sql.NullInt64{Int64: now.Add(bannerRetry - MetadataMaxAge).Unix(), Valid: true}
 	for _, r := range rows {
-		if u := resolved[r.ID]; u != "" {
+		res, ok := found[r.ID]
+		if !ok {
+			continue // not reached before the outage
+		}
+		if u := res.url; u != "" {
 			if err := q.MatchApplySteamGridDBBanner(ctx, sqlc.MatchApplySteamGridDBBannerParams{
 				HeroUrl: sql.NullString{String: u, Valid: true},
 				At:      at,
@@ -155,8 +144,12 @@ func (s *Service) bannerBatch(ctx context.Context) (updated, listed int, err err
 			updated++
 			continue
 		}
+		checked := at
+		if res.failed {
+			checked = retry
+		}
 		if err := q.MatchTouchGameBanner(ctx, sqlc.MatchTouchGameBannerParams{
-			SgdbCheckedAt: at,
+			SgdbCheckedAt: checked,
 			ID:            r.ID,
 		}); err != nil {
 			return 0, 0, fmt.Errorf("matching: touch banner: %w", err)
@@ -166,5 +159,53 @@ func (s *Service) bannerBatch(ctx context.Context) (updated, listed int, err err
 		return 0, 0, fmt.Errorf("matching: banners commit: %w", err)
 	}
 	s.bannerGeneration++
-	return updated, len(rows), nil
+	return updated, len(rows), outage
+}
+
+// bannerResult is the outcome of one game's lookup: a banner, none ("") or a
+// failure.
+type bannerResult struct {
+	url    string
+	failed bool
+}
+
+// lookupBanners asks SteamGridDB for the games' banners, by Steam AppID where
+// there is one and otherwise by title. It gives up after maxBannerFailures
+// failures in a row and returns the last error; games it did not reach are
+// absent from the result.
+func (s *Service) lookupBanners(ctx context.Context, rows []sqlc.MatchListGamesNeedingBannersRow) (map[int64]bannerResult, error) {
+	var steamIDs []string
+	for _, r := range rows {
+		if r.SteamAppID != "" {
+			steamIDs = append(steamIDs, r.SteamAppID)
+		}
+	}
+	bySteam := map[string]string{}
+	if len(steamIDs) > 0 {
+		var err error
+		if bySteam, err = s.sgdb.BannersBySteamIDs(ctx, steamIDs); err != nil && ctx.Err() == nil {
+			s.log.WarnContext(ctx, "matching: banner lookup by Steam id failed, trying titles", "err", err)
+		}
+	}
+	found := make(map[int64]bannerResult, len(rows))
+	inARow := 0
+	for _, r := range rows {
+		if u := bySteam[r.SteamAppID]; r.SteamAppID != "" && u != "" {
+			found[r.ID] = bannerResult{url: u}
+			continue
+		}
+		u, err := s.sgdb.BannerByTitle(ctx, r.Title)
+		if ctx.Err() != nil {
+			return found, ctx.Err()
+		}
+		found[r.ID] = bannerResult{url: u, failed: err != nil}
+		if err == nil {
+			inARow = 0
+			continue
+		}
+		if inARow++; inARow == maxBannerFailures {
+			return found, fmt.Errorf("matching: banner lookups keep failing: %w", err)
+		}
+	}
+	return found, nil
 }

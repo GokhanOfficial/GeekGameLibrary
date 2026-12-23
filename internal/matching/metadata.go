@@ -15,26 +15,41 @@ import (
 )
 
 // RefreshMetadata updates IGDB game metadata and completion estimates for
-// matched games. It returns how many games received regular game metadata.
+// matched games. It returns how many games received regular game metadata. When
+// only the completion times cannot be fetched, the metadata is stored anyway,
+// and the error is returned at the end; the next call asks for the times again.
 func (s *Service) RefreshMetadata(ctx context.Context) (int, error) {
 	if !s.IGDBEnabled() {
 		return 0, nil
 	}
 	total := 0
 	limit := min(s.batch, igdb.GameBatchSize)
+	var timesErr error
 	for {
-		n, listed, err := s.metadataBatch(ctx, limit)
-		total += n
+		b, err := s.metadataBatch(ctx, limit, timesErr == nil)
+		total += b.updated
 		if err != nil {
 			return total, err
 		}
-		if listed < limit {
-			return total, nil
+		if b.timesErr != nil {
+			timesErr = b.timesErr
+		}
+		// Without the times, games waiting only for them stay in the queue,
+		// behind those that need metadata.
+		if b.listed < limit || (timesErr != nil && b.due == 0) {
+			return total, timesErr
 		}
 	}
 }
 
-func (s *Service) metadataBatch(ctx context.Context, limit int) (updated, listed int, err error) {
+// metadataResult describes one batch: how many games were listed, how many of
+// them were due for metadata and how many received it.
+type metadataResult struct {
+	listed, due, updated int
+	timesErr             error
+}
+
+func (s *Service) metadataBatch(ctx context.Context, limit int, withTimes bool) (res metadataResult, err error) {
 	now := s.now()
 	rows, err := func() ([]sqlc.MatchListGamesNeedingMetadataRow, error) {
 		s.mu.Lock()
@@ -45,10 +60,10 @@ func (s *Service) metadataBatch(ctx context.Context, limit int) (updated, listed
 		})
 	}()
 	if err != nil {
-		return 0, 0, fmt.Errorf("matching: list metadata queue: %w", err)
+		return res, fmt.Errorf("matching: list metadata queue: %w", err)
 	}
 	if len(rows) == 0 {
-		return 0, 0, nil
+		return res, nil
 	}
 	ids := make([]int64, 0, len(rows))
 	metadataIDs := make([]int64, 0, len(rows))
@@ -65,25 +80,32 @@ func (s *Service) metadataBatch(ctx context.Context, limit int) (updated, listed
 	if len(metadataIDs) > 0 {
 		games, err = s.igdb.Games(ctx, metadataIDs)
 		if err != nil {
-			return 0, 0, err
+			return res, err
 		}
 	}
-	times, err := s.igdb.TimeToBeats(ctx, ids)
-	if err != nil {
-		return 0, 0, err
+	var times map[int64]igdb.TimeToBeat
+	if withTimes {
+		times, res.timesErr = s.igdb.TimeToBeats(ctx, ids)
+		if ctx.Err() != nil {
+			return res, ctx.Err()
+		}
+		withTimes = res.timesErr == nil
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, 0, fmt.Errorf("matching: begin: %w", err)
+		return res, fmt.Errorf("matching: begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	q := sqlc.New(tx)
+	updated := 0
 	for _, r := range rows {
-		if err := storeTimeToBeat(ctx, q, r, times, now.Unix()); err != nil {
-			return 0, 0, fmt.Errorf("matching: update time to beat: %w", err)
+		if withTimes {
+			if err := storeTimeToBeat(ctx, q, r, times, now.Unix()); err != nil {
+				return res, fmt.Errorf("matching: update time to beat: %w", err)
+			}
 		}
 		if r.MetadataDue == 0 {
 			continue
@@ -95,19 +117,20 @@ func (s *Service) metadataBatch(ctx context.Context, limit int) (updated, listed
 			if err := q.MatchTouchGameMetadata(ctx, sqlc.MatchTouchGameMetadataParams{
 				MetadataUpdatedAt: sql.NullInt64{Int64: now.Unix(), Valid: true}, ID: r.ID,
 			}); err != nil {
-				return 0, 0, fmt.Errorf("matching: touch game: %w", err)
+				return res, fmt.Errorf("matching: touch game: %w", err)
 			}
 			continue
 		}
 		if err := q.MatchApplyIGDBMetadata(ctx, metadataParams(r.ID, g, now.Unix())); err != nil {
-			return 0, 0, fmt.Errorf("matching: apply metadata: %w", err)
+			return res, fmt.Errorf("matching: apply metadata: %w", err)
 		}
 		updated++
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, 0, fmt.Errorf("matching: commit: %w", err)
+		return res, fmt.Errorf("matching: commit: %w", err)
 	}
-	return updated, len(rows), nil
+	res.listed, res.due, res.updated = len(rows), len(metadataIDs), updated
+	return res, nil
 }
 
 func storeTimeToBeat(ctx context.Context, q *sqlc.Queries, row sqlc.MatchListGamesNeedingMetadataRow, times map[int64]igdb.TimeToBeat, at int64) error {

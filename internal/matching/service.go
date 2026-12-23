@@ -151,41 +151,40 @@ func (s *Service) Run(ctx context.Context) {
 }
 
 // Pass runs one background pass: IGDB backfill, metadata refresh and duplicate
-// reconciliation (when configured), followed by SteamGridDB banner enrichment
-// (when configured).
+// reconciliation (when configured), and SteamGridDB banner enrichment (when
+// configured). The two services fail independently.
 func (s *Service) Pass(ctx context.Context) error {
+	var igdbErr, bannerErr error
 	if s.IGDBEnabled() {
-		n, err := s.Backfill(ctx)
+		igdbErr = s.igdbPass(ctx)
+	}
+	if s.SteamGridDBEnabled() && ctx.Err() == nil {
+		var n int
+		n, bannerErr = s.RefreshBanners(ctx)
 		if n > 0 {
-			s.log.InfoContext(ctx, "matching: looked up products at IGDB", "products", n)
-		}
-		if err != nil {
-			return err
-		}
-		if err := s.reconcileAndLog(ctx); err != nil {
-			return err
-		}
-		m, err := s.RefreshMetadata(ctx)
-		if m > 0 {
-			s.log.InfoContext(ctx, "matching: refreshed IGDB metadata", "games", m)
-		}
-		if err != nil {
-			return err
-		}
-		if err := s.reconcileAndLog(ctx); err != nil {
-			return err
+			s.log.InfoContext(ctx, "matching: refreshed SteamGridDB banners", "games", n)
 		}
 	}
-	if s.SteamGridDBEnabled() {
-		b, err := s.RefreshBanners(ctx)
-		if b > 0 {
-			s.log.InfoContext(ctx, "matching: refreshed SteamGridDB banners", "games", b)
-		}
-		if err != nil {
-			return err
-		}
+	return errors.Join(igdbErr, bannerErr)
+}
+
+func (s *Service) igdbPass(ctx context.Context) error {
+	n, err := s.Backfill(ctx)
+	if n > 0 {
+		s.log.InfoContext(ctx, "matching: looked up products at IGDB", "products", n)
 	}
-	return nil
+	if err != nil {
+		return err
+	}
+	if err := s.reconcileAndLog(ctx); err != nil {
+		return err
+	}
+	m, err := s.RefreshMetadata(ctx)
+	if m > 0 {
+		s.log.InfoContext(ctx, "matching: refreshed IGDB metadata", "games", m)
+	}
+	// Metadata brings titles that can join duplicates, also when it stopped early.
+	return errors.Join(err, s.reconcileAndLog(ctx))
 }
 
 // MatchUnmatched gives every unlocked product without a game one. With IGDB

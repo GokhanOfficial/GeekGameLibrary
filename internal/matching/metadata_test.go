@@ -86,16 +86,17 @@ func TestMetadataPassBackfillsTimeToBeatAndPreservesItOnFailure(t *testing.T) {
 	if err := h.svc.Pass(ctx); err == nil {
 		t.Fatal("expected pass failure on time-to-beat HTTP error")
 	}
+	// The metadata is stored; only the times keep their value and are asked for again.
 	checkRequests("games,game_time_to_beats")
-	check(1, 7200, 4, fresh, fresh)
-	check(2, 0, 0, fresh, fresh)
+	meta := h.now.Unix()
+	check(1, 7200, 4, fresh, meta)
+	check(2, 0, 0, fresh, meta)
 
 	setReply(http.StatusOK, "[]")
 	if err := h.svc.Pass(ctx); err != nil {
 		t.Fatal(err)
 	}
-	checkRequests("games,game_time_to_beats")
-	meta := h.now.Unix()
+	checkRequests("game_time_to_beats")
 	check(1, 7200, 4, meta, meta)
 	check(2, 0, 0, meta, meta)
 
