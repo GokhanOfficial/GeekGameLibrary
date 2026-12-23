@@ -10,7 +10,7 @@ import (
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
 )
 
-// VisibleOwner is the public identity of a visible owner in a library scope.
+// VisibleOwner is the public identity of a member of a library scope.
 type VisibleOwner struct {
 	UserID      int64  `json:"userId"`
 	DisplayName string `json:"displayName"`

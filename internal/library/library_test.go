@@ -351,32 +351,21 @@ func TestLibraryList(t *testing.T) {
 	if len(list) != 3 || list[0].Scope != "me" || list[1].Scope != fmt.Sprintf("group-%d", w.grp) || list[2].Scope != fmt.Sprintf("group-%d", g2) {
 		t.Fatalf("list %+v", list)
 	}
-	// Every summary equals the corresponding snapshot's summary.
-	for _, sum := range list {
-		sc, _ := ParseScope(sum.Scope)
-		snap := w.snapshot(w.alice, sum.Scope)
-		_ = sc
-		if sum.GameCount != snap.Summary.GameCount || sum.Name != snap.Summary.Name || sum.Kind != snap.Summary.Kind {
-			t.Errorf("%s: list %+v vs snapshot %+v", sum.Scope, sum, snap.Summary)
+	// Every entry names the same library and people as its snapshot.
+	for _, e := range list {
+		sum := w.snapshot(w.alice, e.Scope).Summary
+		if e.Name != sum.Name || e.Kind != sum.Kind || len(e.Members) != len(sum.Members) {
+			t.Fatalf("%s: list %+v vs snapshot %+v", e.Scope, e, sum)
 		}
-		if len(sum.Members) != len(snap.Summary.Members) {
-			t.Fatalf("%s: members %+v vs %+v", sum.Scope, sum.Members, snap.Summary.Members)
-		}
-		for i := range sum.Members {
-			if sum.Members[i] != snap.Summary.Members[i] {
-				t.Errorf("%s member %d: %+v vs %+v", sum.Scope, i, sum.Members[i], snap.Summary.Members[i])
+		for i, m := range sum.Members {
+			if e.Members[i] != (VisibleOwner{UserID: m.UserID, DisplayName: m.DisplayName, AvatarHue: m.AvatarHue}) {
+				t.Errorf("%s member %d: %+v vs %+v", e.Scope, i, e.Members[i], m)
 			}
 		}
 	}
-	// The counts respect hiding too.
-	w.hide(w.bob, w.hades)
-	list, _ = w.svc.List(w.ctx, w.alice)
-	if list[1].GameCount != 3 || list[1].Members[1].GameCount != 2 {
-		t.Errorf("after hiding: %+v", list[1])
-	}
 	// A user with nothing still gets the personal entry.
 	d := w.user("dave")
-	if l, _ := w.svc.List(w.ctx, d); len(l) != 1 || l[0].GameCount != 0 || len(l[0].Members) != 1 {
+	if l, _ := w.svc.List(w.ctx, d); len(l) != 1 || len(l[0].Members) != 1 {
 		t.Errorf("empty user: %+v", l)
 	}
 }

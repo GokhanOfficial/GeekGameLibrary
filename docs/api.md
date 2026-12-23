@@ -43,7 +43,7 @@ Failed logins there count against the login rate limit (`429 rate_limited` with 
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/libraries` | `LibrarySummary[]`: personal first, then groups |
+| GET | `/libraries` | `Library[]`: personal first, then groups |
 | GET | `/libraries/{scope}` | `LibrarySnapshot`; `scope` is `me` or `group-{id}` |
 | GET | `/libraries/{scope}/games` | `LibraryPage`: one filtered, sorted page (parameters below) |
 | GET | `/libraries/{scope}/recent` | `RecentAddition[]`, one per game, max 20: additions after an account's first sync, then initial imports; newest first within each. `?hideObscure=true` leaves out obscure games (D30) before the cut to 20 |
@@ -52,16 +52,18 @@ Failed logins there count against the login rate limit (`429 rate_limited` with 
 | DELETE | `/games/{id}/hidden` | unhide |
 
 ```ts
-type Member = { userId: number; displayName: string; avatarHue: number; gameCount: number };
+type Person = { userId: number; displayName: string; avatarHue: number };
 
-type LibrarySummary = {
+type Library = {
   scope: string;                    // "me" | "group-12"
   kind: "personal" | "group";
   groupId: number | null;
   name: string;                     // group name; personal is localized by the client
-  members: Member[];                // personal: just me
-  gameCount: number;
+  members: Person[];                // personal: just me
 };
+
+// The library of a snapshot or page, with game counts.
+type LibrarySummary = Omit<Library, "members"> & { members: (Person & { gameCount: number })[]; gameCount: number };
 
 type GameCard = {
   id: number;

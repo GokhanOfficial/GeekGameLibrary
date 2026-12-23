@@ -14,6 +14,7 @@ import type {
   GameCard,
   GameDetail,
   InviteInfo,
+  Library,
   LibraryGamesParams,
   LibrarySnapshot,
   LibrarySummary,
@@ -323,7 +324,11 @@ export function installMockApi(): void {
       () => ({
         json: ['me', ...myGroups().map((g) => `group-${g.id}`)]
           .map(summaryOf)
-          .filter((s): s is LibrarySummary => s !== null),
+          .filter((s): s is LibrarySummary => s !== null)
+          .map(({ scope, kind, groupId, name, members }): Library => ({
+            scope, kind, groupId, name,
+            members: members.map(({ userId, displayName, avatarHue }) => ({ userId, displayName, avatarHue })),
+          })),
       }),
     ],
     [

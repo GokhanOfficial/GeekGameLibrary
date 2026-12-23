@@ -83,31 +83,6 @@ JOIN users u ON u.id = gm.user_id AND u.disabled_at IS NULL
 WHERE me.user_id = ?
 ORDER BY gm.group_id, gm.joined_at, u.id;
 
--- Share the visible rows across member and group counts.
--- name: LibGameCounts :many
-WITH visible AS (
-SELECT DISTINCT gm.group_id, a.user_id, p.game_id
-FROM group_members me
-JOIN group_members gm ON gm.group_id = me.group_id
-JOIN users u ON u.id = gm.user_id AND u.disabled_at IS NULL
-JOIN store_accounts a ON a.user_id = gm.user_id
-JOIN ownerships o ON o.account_id = a.id AND o.missing_since IS NULL
-JOIN store_products p ON p.id = o.product_id AND p.game_id IS NOT NULL
-LEFT JOIN hidden_games h ON h.user_id = gm.user_id AND h.game_id = p.game_id
-WHERE me.user_id = ? AND h.user_id IS NULL
-)
-SELECT group_id, user_id, COUNT(*) AS games, CAST(0 AS INTEGER) AS is_group
-FROM visible GROUP BY group_id, user_id
-UNION ALL
-SELECT group_id, 0, COUNT(DISTINCT game_id), 1 FROM visible GROUP BY group_id;
-
--- name: LibPersonalGameCount :one
-SELECT COUNT(DISTINCT p.game_id)
-FROM store_accounts a
-JOIN ownerships o ON o.account_id = a.id AND o.missing_since IS NULL
-JOIN store_products p ON p.id = o.product_id AND p.game_id IS NOT NULL
-WHERE a.user_id = ?;
-
 -- Per-entry rows of one game for the detail view.
 -- name: LibPersonalEntries :many
 SELECT a.user_id, a.display_name AS account_name, p.store, p.launch_ref, p.store_url,

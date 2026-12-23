@@ -14,9 +14,9 @@ import type {
   AuthConfig,
   GameDetail,
   InviteInfo,
+  Library,
   LibraryGamesParams,
   LibraryPageData,
-  LibrarySummary,
   MeResponse,
   RecentAddition,
   SignupBody,
@@ -97,7 +97,7 @@ export const useAuthConfig = () => useQuery(authConfigQuery)
 
 export const librariesQuery = queryOptions({
   queryKey: keys.libraries,
-  queryFn: () => get<LibrarySummary[]>('/libraries'),
+  queryFn: () => get<Library[]>('/libraries'),
   staleTime: 60_000,
 })
 

@@ -2,7 +2,7 @@ import { Link, useRouterState, useSearch } from '@tanstack/react-router'
 import { Moon, Plus, Sun } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { LibrarySummary, User } from '@/api/types'
+import type { Library, User } from '@/api/types'
 import { Mark } from '@/components/brand/Mark'
 import { CreateGroupDialog } from '@/components/groups/CreateGroupDialog'
 import { Avatar } from '@/components/member/Avatar'
@@ -13,7 +13,7 @@ import { AccountsPopover } from './AccountsPopover'
 import { FreeRailLink } from './FreeRailLink'
 import { UserMenu } from './UserMenu'
 
-type Props = { user: User; libraries: LibrarySummary[]; activeScope: string | null }
+type Props = { user: User; libraries: Library[]; activeScope: string | null }
 
 /** Slim left rail: libraries with member-colour dots, accounts, theme, profile. */
 export function Rail({ user, libraries, activeScope }: Props) {

@@ -29,22 +29,26 @@ export type AuthConfig = {
   inviteSignup: boolean
 }
 
-export type Member = {
+export type Person = {
   userId: number
   displayName: string
   avatarHue: number
-  gameCount: number
 }
 
-export type LibrarySummary = {
+/** A library in the switcher. */
+export type Library = {
   /** "me" or "group-12" */
   scope: string
   kind: 'personal' | 'group'
   groupId: number | null
   name: string
-  members: Member[]
-  gameCount: number
+  members: Person[]
 }
+
+export type Member = Person & { gameCount: number }
+
+/** The library a page or snapshot belongs to, with game counts. */
+export type LibrarySummary = Omit<Library, 'members'> & { members: Member[]; gameCount: number }
 
 export type GameOwner = { userId: number; stores: Store[] }
 
