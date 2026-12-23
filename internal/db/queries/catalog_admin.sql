@@ -1,16 +1,12 @@
 -- Admin catalog: search canonical games with their products, merge and split.
 
--- q matches game titles, product titles and a numeric game id; an empty q
--- lists everything. instr() is used instead of LIKE so user input never
--- needs escaping.
--- name: AdminSearchGames :many
-SELECT g.* FROM games g
-WHERE sqlc.arg(q) = ''
-   OR instr(lower(g.title), lower(sqlc.arg(q))) > 0
-   OR CAST(g.id AS TEXT) = sqlc.arg(q)
-   OR EXISTS (SELECT 1 FROM store_products p WHERE p.game_id = g.id AND instr(lower(p.title), lower(sqlc.arg(q))) > 0)
-ORDER BY g.sort_title COLLATE NOCASE, g.id
-LIMIT sqlc.arg(max_rows);
+-- Everything the admin search looks at, in display order. The match itself runs
+-- in Go, because SQLite folds case for ASCII letters only.
+-- name: AdminSearchIndex :many
+SELECT g.id, g.title, CAST(COALESCE(group_concat(p.title, char(10)), '') AS TEXT) AS product_titles
+FROM games g LEFT JOIN store_products p ON p.game_id = g.id
+GROUP BY g.id
+ORDER BY g.sort_title COLLATE NOCASE, g.id;
 
 -- name: AdminGamesByID :many
 SELECT * FROM games WHERE id IN (sqlc.slice('ids'));

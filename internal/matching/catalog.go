@@ -3,14 +3,18 @@
 package matching
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/apierr"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/textfold"
 )
 
 // Admin catalog limits.
@@ -87,8 +91,8 @@ func (s *Service) adminGames(ctx context.Context, q *sqlc.Queries, games []sqlc.
 }
 
 // SearchGames lists canonical games whose title, or whose products' titles,
-// contain q (case-insensitive); a numeric q also matches a game id. An empty q
-// lists games alphabetically.
+// contain q, ignoring case and accents like the library search; a numeric q
+// also matches a game id. An empty q lists games alphabetically.
 func (s *Service) SearchGames(ctx context.Context, q string, limit int) ([]AdminGame, error) {
 	q = strings.TrimSpace(q)
 	if r := []rune(q); len(r) > maxQueryRunes {
@@ -98,10 +102,31 @@ func (s *Service) SearchGames(ctx context.Context, q string, limit int) ([]Admin
 		limit = DefaultSearchLimit
 	}
 	limit = min(limit, MaxSearchLimit)
-	games, err := s.q.AdminSearchGames(ctx, sqlc.AdminSearchGamesParams{Q: q, MaxRows: int64(limit)})
+	index, err := s.q.AdminSearchIndex(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("matching: search games: %w", err)
 	}
+	needle := textfold.Fold(q)
+	ids := make([]int64, 0, limit)
+	for _, g := range index {
+		if len(ids) == limit {
+			break
+		}
+		if strings.Contains(textfold.Fold(g.Title), needle) || strings.Contains(textfold.Fold(g.ProductTitles), needle) ||
+			strconv.FormatInt(g.ID, 10) == q {
+			ids = append(ids, g.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return []AdminGame{}, nil
+	}
+	games, err := s.q.AdminGamesByID(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("matching: search games: %w", err)
+	}
+	slices.SortFunc(games, func(a, b sqlc.Game) int {
+		return cmp.Compare(slices.Index(ids, a.ID), slices.Index(ids, b.ID))
+	})
 	return s.adminGames(ctx, s.q, games)
 }
 
