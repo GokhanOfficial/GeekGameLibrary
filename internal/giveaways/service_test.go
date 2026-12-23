@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/GokhanOfficial/GeekGameLibrary/internal/db"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/dbtest"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/imgproxy"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/itad"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/library"
@@ -70,14 +70,7 @@ func TestRefreshSnapshotSafety(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	conn, err := db.Open(t.Context(), t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	if _, err := db.Migrate(t.Context(), conn); err != nil {
-		t.Fatal(err)
-	}
+	conn := dbtest.Open(t)
 	mustExec(t, conn, "INSERT INTO users (id, username, display_name, role, created_at) VALUES (1,'viewer','Viewer','user',1)")
 	mustExec(t, conn, "INSERT INTO games (id,title,sort_title,normalized_title,created_at) VALUES (11,'Different Game','Different Game','different game',1),(12,'The Example Game','The Example Game','example game',1),(13,'Wrong Game','Wrong Game','wrong game',1)")
 	mustExec(t, conn, "INSERT INTO store_products (store,store_product_id,title,game_id,created_at,updated_at) VALUES ('steam','220','Different Game',11,1,1),('steam','221','Wrong Game',13,1,1)")

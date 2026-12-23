@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/crypto"
-	"github.com/GokhanOfficial/GeekGameLibrary/internal/db"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/dbtest"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/stores"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/stores/steam"
@@ -89,15 +89,7 @@ type env struct {
 
 func newEnv(t *testing.T, store stores.Store, mode stores.LinkMode) *env {
 	t.Helper()
-	ctx := context.Background()
-	conn, err := db.Open(ctx, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	if _, err := db.Migrate(ctx, conn); err != nil {
-		t.Fatal(err)
-	}
+	conn := dbtest.Open(t)
 	for _, u := range []string{"alice", "bob"} {
 		if _, err := conn.Exec(`INSERT INTO users (username, display_name, created_at) VALUES (?, ?, 1)`, u, u); err != nil {
 			t.Fatal(err)

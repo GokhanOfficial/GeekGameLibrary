@@ -10,21 +10,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/GokhanOfficial/GeekGameLibrary/internal/db"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/dbtest"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/imgproxy"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/library"
 )
 
 func TestSourceHealthAndSnapshotIsolation(t *testing.T) {
-	conn, err := db.Open(t.Context(), t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	if _, err := db.Migrate(t.Context(), conn); err != nil {
-		t.Fatal(err)
-	}
+	conn := dbtest.Open(t)
 	mustExec(t, conn, "INSERT INTO users (id, username, display_name, role, created_at) VALUES (1,'viewer','Viewer','user',1)")
 	mustExec(t, conn, "INSERT INTO games (id,title,sort_title,normalized_title,created_at) VALUES (11,'Different Game','Different Game','different game',1),(12,'Example Lunar','Example Lunar','example lunar',1),(13,'Other Platform','Other Platform','example lunar',1)")
 	mustExec(t, conn, "INSERT INTO store_products (store,store_product_id,title,game_id,created_at,updated_at) VALUES ('epic','space:item','Different Game',11,1,1),('gog','45','Example Lunar',12,1,1),('steam','46','Other Platform',13,1,1)")
@@ -159,14 +152,7 @@ func TestDedupPrefersLunaOverITAD(t *testing.T) {
 }
 
 func TestEpicTitleFallbackAndReadTimeResolution(t *testing.T) {
-	conn, err := db.Open(t.Context(), t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	if _, err := db.Migrate(t.Context(), conn); err != nil {
-		t.Fatal(err)
-	}
+	conn := dbtest.Open(t)
 	mustExec(t, conn, "INSERT INTO users (id, username, display_name, role, created_at) VALUES (1,'alice','Alice','user',1),(2,'bob','Bob','user',1)")
 	mustExec(t, conn, "INSERT INTO groups (id, name, created_by, created_at) VALUES (1,'Friends',1,1)")
 	mustExec(t, conn, "INSERT INTO group_members (group_id, user_id, role, joined_at) VALUES (1,1,'owner',1),(1,2,'member',2)")

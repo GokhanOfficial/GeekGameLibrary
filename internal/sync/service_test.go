@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/crypto"
-	"github.com/GokhanOfficial/GeekGameLibrary/internal/db"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/dbtest"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/stores"
 )
@@ -82,15 +82,7 @@ type env struct {
 
 func newEnv(t testing.TB) *env {
 	t.Helper()
-	ctx := context.Background()
-	conn, err := db.Open(ctx, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	if _, err := db.Migrate(ctx, conn); err != nil {
-		t.Fatal(err)
-	}
+	conn := dbtest.Open(t)
 	sealer, err := crypto.NewSealer(bytes.Repeat([]byte{3}, 32))
 	if err != nil {
 		t.Fatal(err)

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/dbtest"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/igdb"
 )
 
@@ -120,7 +121,7 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	h := &harness{t: t, db: openDB(t), fake: newFake(), now: time.Unix(1_800_000_000, 0), logs: &bytes.Buffer{}}
+	h := &harness{t: t, db: dbtest.Open(t), fake: newFake(), now: time.Unix(1_800_000_000, 0), logs: &bytes.Buffer{}}
 	h.svc = NewService(Options{
 		DB: h.db, IGDB: h.fake, Now: func() time.Time { return h.now },
 		Log: slog.New(slog.NewTextHandler(h.logs, nil)), Batch: 100,
@@ -605,7 +606,7 @@ func TestStaleMissesAreRechecked(t *testing.T) {
 }
 
 func TestNoCredentialsMatchesByTitleAndLogsOnce(t *testing.T) {
-	db := openDB(t)
+	db := dbtest.Open(t)
 	var logs bytes.Buffer
 	svc := NewService(Options{DB: db, IGDB: nil, Log: slog.New(slog.NewTextHandler(&logs, nil))})
 	a := addProduct(t, db, "steam", "1", "Delta", "", false)
