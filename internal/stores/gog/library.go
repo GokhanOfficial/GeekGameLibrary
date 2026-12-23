@@ -86,7 +86,7 @@ func (c *Connector) FetchLibrary(ctx context.Context, acct stores.AccountRef, bl
 		}
 		b, err := rotated.marshal()
 		if err != nil {
-			return res, upstreamf("fetch GOG library", "cannot encode credentials")
+			return res, stores.Upstreamf("fetch GOG library", "cannot encode credentials")
 		}
 		res.Credentials = b
 		return res, nil
@@ -162,7 +162,7 @@ func (c *Connector) listOwnedIDs(ctx context.Context, userID, accessToken string
 		var p releasesPage
 		if err := c.getJSON(ctx, op, u, accessToken, maxLargeBody, &p); err != nil {
 			if errors.Is(err, errNotFound) {
-				return nil, upstreamf(op, "library not found")
+				return nil, stores.Upstreamf(op, "library not found")
 			}
 			return nil, err
 		}
@@ -177,12 +177,12 @@ func (c *Connector) listOwnedIDs(ctx context.Context, userID, accessToken string
 			return ids, nil
 		}
 		if seenTokens[p.NextPageToken] {
-			return nil, upstreamf(op, "pagination loop")
+			return nil, stores.Upstreamf(op, "pagination loop")
 		}
 		seenTokens[p.NextPageToken] = true
 		token = p.NextPageToken
 	}
-	return nil, upstreamf(op, "too many pages")
+	return nil, stores.Upstreamf(op, "too many pages")
 }
 
 // fetchProducts loads titles and slugs in batches of 50 ids. Ids the API
@@ -209,7 +209,7 @@ func (c *Connector) fetchProducts(ctx context.Context, ids []string) (map[string
 				var batch []product
 				if err := c.getJSON(fetchCtx, op, c.apiBase+"/products?"+q.Encode(), "", maxLargeBody, &batch); err != nil {
 					if errors.Is(err, errUnauthorized) || errors.Is(err, errNotFound) {
-						return upstreamf(op, "unexpected status")
+						return stores.Upstreamf(op, "unexpected status")
 					}
 					return err
 				}
@@ -237,14 +237,14 @@ func buildItem(id string, p product) stores.OwnedItem {
 	if title == "" {
 		title = "GOG #" + id
 	}
-	storeURL := normalizeImageURL(p.Links.ProductCard)
+	storeURL := stores.ImageURL(p.Links.ProductCard)
 	if storeURL == "" && p.Slug != "" {
 		storeURL = "https://www.gog.com/game/" + url.PathEscape(p.Slug)
 	}
 	return stores.OwnedItem{
 		ProductID:   id,
 		Title:       title,
-		HeroURL:     normalizeImageURL(p.Images.Background),
+		HeroURL:     stores.ImageURL(p.Images.Background),
 		LaunchRef:   "goggalaxy://openGameView/" + id,
 		StoreURL:    storeURL,
 		ExternalIDs: map[string]string{"gog": id},

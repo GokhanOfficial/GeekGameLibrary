@@ -5,7 +5,6 @@ package httpapi
 import (
 	"log/slog"
 	"net/http"
-	"strconv"
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/accounts"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/giveaways"
@@ -52,17 +51,6 @@ func imagesHandler(d StoreDeps) http.Handler {
 	return d.Images
 }
 
-// parsePathID parses a positive integer path value without writing a response.
-func parsePathID(r *http.Request, name string) (int64, bool) {
-	id, err := strconv.ParseInt(r.PathValue(name), 10, 64)
-	return id, err == nil && id >= 1
-}
-
 func notFound(w http.ResponseWriter) {
 	WriteError(w, http.StatusNotFound, "not_found", "The requested resource was not found.")
-}
-
-func internalError(w http.ResponseWriter, r *http.Request, log *slog.Logger, err error) {
-	log.ErrorContext(r.Context(), "request failed", "path", logPath(r), "err", err)
-	WriteError(w, http.StatusInternalServerError, "internal", "Internal server error.")
 }

@@ -9,10 +9,7 @@ package invites
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"strings"
@@ -20,6 +17,8 @@ import (
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/apierr"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/auth"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/crypto"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/db"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/groups"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/kratos"
@@ -46,8 +45,6 @@ const (
 const (
 	MaxUsesLimit        = 50
 	MaxExpiryHoursLimit = 720
-	tokenBytes          = 32
-	tokenLen            = 43 // unpadded base64url of 32 bytes
 )
 
 // Registrar creates the identity behind an invited account. kratos.Client
@@ -129,19 +126,6 @@ func validate(in CreateInput) error {
 	return nil
 }
 
-func hashToken(token string) []byte {
-	sum := sha256.Sum256([]byte(token))
-	return sum[:]
-}
-
-func newToken() (string, error) {
-	raw := make([]byte, tokenBytes)
-	if _, err := rand.Read(raw); err != nil {
-		return "", fmt.Errorf("invites: token: %w", err)
-	}
-	return base64.RawURLEncoding.EncodeToString(raw), nil
-}
-
 func (s *Service) url(token string) string { return s.baseURL + "/invite/" + token }
 
 // CreateGroupInvite creates an invite to the group (owner only).
@@ -164,7 +148,7 @@ func (s *Service) CreateInstanceInvite(ctx context.Context, actorID int64, in Cr
 }
 
 func (s *Service) create(ctx context.Context, actorID int64, in CreateInput, kind string, groupID sql.NullInt64, check func(*sqlc.Queries) error) (Created, error) {
-	token, err := newToken()
+	token, err := crypto.NewToken()
 	if err != nil {
 		return Created{}, err
 	}
@@ -174,7 +158,7 @@ func (s *Service) create(ctx context.Context, actorID int64, in CreateInput, kin
 		id      int64
 		creator string
 	)
-	err = s.inTx(ctx, func(q *sqlc.Queries) error {
+	err = db.InTx(ctx, s.db, func(q *sqlc.Queries) error {
 		if check != nil {
 			if err := check(q); err != nil {
 				return err
@@ -182,7 +166,7 @@ func (s *Service) create(ctx context.Context, actorID int64, in CreateInput, kin
 		}
 		var err error
 		id, err = q.CreateInvite(ctx, sqlc.CreateInviteParams{
-			TokenHash: hashToken(token), Kind: kind, GroupID: groupID,
+			TokenHash: crypto.HashToken(token), Kind: kind, GroupID: groupID,
 			CreatedBy: sql.NullInt64{Int64: actorID, Valid: true},
 			MaxUses:   int64(in.MaxUses), ExpiresAt: expires.Unix(), CreatedAt: now.Unix(),
 		})
@@ -300,7 +284,7 @@ func toInvite(now, id, maxUses, useCount, expiresAt int64, revokedAt sql.NullInt
 // RevokeGroupInvite revokes one of the group's invites (owner only). Revoking
 // twice is fine.
 func (s *Service) RevokeGroupInvite(ctx context.Context, actorID, groupID, inviteID int64) error {
-	return s.inTx(ctx, func(q *sqlc.Queries) error {
+	return db.InTx(ctx, s.db, func(q *sqlc.Queries) error {
 		if err := requireGroupOwner(ctx, q, actorID, groupID); err != nil {
 			return err
 		}
@@ -380,10 +364,10 @@ func (r inviteRow) creatorAuthorized() bool {
 }
 
 func (s *Service) find(ctx context.Context, q *sqlc.Queries, token string) (inviteRow, bool, error) {
-	if len(token) != tokenLen {
+	if !crypto.ValidToken(token) {
 		return inviteRow{}, false, nil
 	}
-	row, err := q.GetInviteByTokenHash(ctx, hashToken(token))
+	row, err := q.GetInviteByTokenHash(ctx, crypto.HashToken(token))
 	if errors.Is(err, sql.ErrNoRows) {
 		return inviteRow{}, false, nil
 	}
@@ -445,7 +429,7 @@ func (s *Service) Accept(ctx context.Context, ip string, userID int64, token str
 	}
 	defer func() { settle(att, err) }()
 	var out Joined
-	err = s.inTx(ctx, func(q *sqlc.Queries) error {
+	err = db.InTx(ctx, s.db, func(q *sqlc.Queries) error {
 		row, ok, err := s.find(ctx, q, token)
 		if err != nil {
 			return err
@@ -508,7 +492,7 @@ func (s *Service) Signup(ctx context.Context, ip, token string, in SignupInput) 
 	}
 
 	var inv inviteRow
-	err = s.inTx(ctx, func(q *sqlc.Queries) error {
+	err = db.InTx(ctx, s.db, func(q *sqlc.Queries) error {
 		row, ok, err := s.find(ctx, q, token)
 		if err != nil {
 			return err
@@ -536,7 +520,7 @@ func (s *Service) Signup(ctx context.Context, ip, token string, in SignupInput) 
 	// Should this fail, the person can still sign in and gets a plain account.
 	ctx = context.WithoutCancel(ctx)
 	var user sqlc.User
-	err = s.inTx(ctx, func(q *sqlc.Queries) error {
+	err = db.InTx(ctx, s.db, func(q *sqlc.Queries) error {
 		id, err := s.auth.InsertIdentityUser(ctx, q, kratos.Identity{ID: identityID, Email: reg.Email, Username: reg.Username, Name: reg.Name}, nullToPtr(inv.CreatedBy))
 		if err != nil {
 			return err
@@ -601,19 +585,4 @@ func registerError(err error) error {
 		return &auth.ValidationError{Field: "username", Code: "registration_rejected", Message: "The sign-in service rejected these details."}
 	}
 	return err
-}
-
-func (s *Service) inTx(ctx context.Context, fn func(q *sqlc.Queries) error) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("invites: begin: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := fn(s.q.WithTx(tx)); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("invites: commit: %w", err)
-	}
-	return nil
 }

@@ -103,7 +103,7 @@ func (c *Connector) FetchLibrary(ctx context.Context, _ stores.AccountRef, blob 
 		}
 		b, err := rotated.marshal()
 		if err != nil {
-			return res, upstreamf("fetch Epic library", "cannot encode credentials")
+			return res, stores.Upstreamf("fetch Epic library", "cannot encode credentials")
 		}
 		res.Credentials = b
 		res.CredentialsExpireAt = rotated.RefreshExpiresAt
@@ -194,7 +194,7 @@ func (c *Connector) listLibrary(ctx context.Context, accessToken string) ([]owne
 		var p libraryPage
 		if err := c.getJSON(ctx, op, c.libraryBase+"/library/api/public/items?"+q.Encode(), accessToken, maxLargeBody, &p); err != nil {
 			if errors.Is(err, errNotFound) {
-				return nil, upstreamf(op, "library not found")
+				return nil, stores.Upstreamf(op, "library not found")
 			}
 			return nil, err
 		}
@@ -214,12 +214,12 @@ func (c *Connector) listLibrary(ctx context.Context, accessToken string) ([]owne
 			return out, nil
 		}
 		if seenCursors[next] {
-			return nil, upstreamf(op, "pagination loop")
+			return nil, stores.Upstreamf(op, "pagination loop")
 		}
 		seenCursors[next] = true
 		cursor = next
 	}
-	return nil, upstreamf(op, "too many pages")
+	return nil, stores.Upstreamf(op, "too many pages")
 }
 
 type catalogJob struct {
@@ -317,7 +317,7 @@ func (c *Connector) catalogBatch(ctx context.Context, accessToken string, j cata
 		// Unknown namespaces answer 200 {} today; treat a 404 the same.
 		return nil, nil
 	case errors.Is(err, errUnauthorized):
-		return nil, upstreamf(op, "access token rejected")
+		return nil, stores.Upstreamf(op, "access token rejected")
 	case err != nil:
 		return nil, err
 	}
@@ -361,7 +361,7 @@ func pickImage(imgs []keyImage, types []string, portrait bool) string {
 	for _, t := range types {
 		for _, im := range imgs {
 			if im.Type == t {
-				if u := normalizeImageURL(im.URL); u != "" {
+				if u := stores.ImageURL(im.URL); u != "" {
 					return u
 				}
 			}
@@ -376,31 +376,12 @@ func pickImage(imgs []keyImage, types []string, portrait bool) string {
 			continue
 		}
 		if (im.Height > im.Width) == portrait {
-			if u := normalizeImageURL(im.URL); u != "" {
+			if u := stores.ImageURL(im.URL); u != "" {
 				return u
 			}
 		}
 	}
 	return ""
-}
-
-// normalizeImageURL turns protocol-relative and http URLs into https and
-// rejects anything that is not an absolute https URL.
-func normalizeImageURL(s string) string {
-	s = strings.TrimSpace(s)
-	switch {
-	case s == "":
-		return ""
-	case strings.HasPrefix(s, "//"):
-		s = "https:" + s
-	case strings.HasPrefix(s, "http://"):
-		s = "https://" + strings.TrimPrefix(s, "http://")
-	}
-	u, err := url.Parse(s)
-	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return ""
-	}
-	return s
 }
 
 // launchRef builds the Epic launcher deep link.

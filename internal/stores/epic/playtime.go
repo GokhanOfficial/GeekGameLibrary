@@ -12,6 +12,8 @@ import (
 	"encoding/json"
 	"math"
 	"net/url"
+
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/stores"
 )
 
 // fetchPlaytime returns whole minutes keyed by library app name.
@@ -23,7 +25,7 @@ func (c *Connector) fetchPlaytime(ctx context.Context, accessToken, accountID st
 		return nil, err
 	}
 	if rows == nil { // JSON null, unlike an empty array
-		return nil, upstreamf(op, "expected an array")
+		return nil, stores.Upstreamf(op, "expected an array")
 	}
 
 	// Decode separately so one mistyped field cannot discard other games.

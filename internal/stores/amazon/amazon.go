@@ -94,15 +94,6 @@ func baseURL(v, def string) string {
 	return v
 }
 
-// requestError reports a failed round trip without leaking the request URL
-// or the transport error text.
-func requestError(ctx context.Context, op string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return upstreamf(op, "request failed")
-}
-
 var _ stores.Unlinker = (*Connector)(nil)
 
 // Unlink implements stores.Unlinker by deregistering the device.

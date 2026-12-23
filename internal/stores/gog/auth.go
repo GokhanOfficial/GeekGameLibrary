@@ -96,7 +96,7 @@ func (c *Connector) token(ctx context.Context, op string, extra url.Values) (tok
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.authBase+"/token", strings.NewReader(form.Encode()))
 	if err != nil {
-		return tokenResponse{}, upstreamf(op, "bad request")
+		return tokenResponse{}, stores.Upstreamf(op, "bad request")
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
@@ -104,12 +104,12 @@ func (c *Connector) token(ctx context.Context, op string, extra url.Values) (tok
 
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		return tokenResponse{}, requestError(ctx, op)
+		return tokenResponse{}, stores.RequestError(ctx, op)
 	}
 	defer resp.Body.Close()
-	body, err := readBody(resp.Body, maxSmallBody)
+	body, err := stores.ReadBody(resp.Body, maxSmallBody)
 	if err != nil {
-		return tokenResponse{}, requestError(ctx, op)
+		return tokenResponse{}, stores.RequestError(ctx, op)
 	}
 
 	switch {
@@ -125,7 +125,7 @@ func (c *Connector) token(ctx context.Context, op string, extra url.Values) (tok
 
 	var tr tokenResponse
 	if err := json.Unmarshal(body, &tr); err != nil || tr.AccessToken == "" {
-		return tokenResponse{}, upstreamf(op, "malformed token response")
+		return tokenResponse{}, stores.Upstreamf(op, "malformed token response")
 	}
 	return tr, nil
 }
@@ -164,7 +164,7 @@ func (c *Connector) refresh(ctx context.Context, cr credentials) (credentials, e
 	}
 	next := c.creds(tr, cr.RefreshToken)
 	if next.RefreshToken == "" {
-		return credentials{}, upstreamf("refresh GOG token", "no refresh token")
+		return credentials{}, stores.Upstreamf("refresh GOG token", "no refresh token")
 	}
 	return next, nil
 }
@@ -198,12 +198,12 @@ func (c *Connector) CompleteLink(ctx context.Context, req stores.CompleteLinkReq
 	}
 	userID := strings.TrimSpace(string(tr.UserID))
 	if userID == "" || tr.RefreshToken == "" {
-		return stores.LinkedAccount{}, upstreamf("exchange GOG code", "incomplete token response")
+		return stores.LinkedAccount{}, stores.Upstreamf("exchange GOG code", "incomplete token response")
 	}
 	cr := c.creds(tr, "")
 	blob, err := cr.marshal()
 	if err != nil {
-		return stores.LinkedAccount{}, upstreamf("exchange GOG code", "cannot encode credentials")
+		return stores.LinkedAccount{}, stores.Upstreamf("exchange GOG code", "cannot encode credentials")
 	}
 	return stores.LinkedAccount{
 		ExternalID:  userID,

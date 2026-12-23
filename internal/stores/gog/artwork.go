@@ -89,24 +89,5 @@ func formatImage(format, formatter, ext string) string {
 	}
 	s := strings.ReplaceAll(format, "{formatter}", formatter)
 	s = strings.ReplaceAll(s, "{ext}", ext)
-	return normalizeImageURL(s)
-}
-
-// normalizeImageURL turns protocol-relative and http URLs into https and
-// rejects anything that is not an absolute https URL.
-func normalizeImageURL(s string) string {
-	s = strings.TrimSpace(s)
-	switch {
-	case s == "":
-		return ""
-	case strings.HasPrefix(s, "//"):
-		s = "https:" + s
-	case strings.HasPrefix(s, "http://"):
-		s = "https://" + strings.TrimPrefix(s, "http://")
-	}
-	u, err := url.Parse(s)
-	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return ""
-	}
-	return s
+	return stores.ImageURL(s)
 }

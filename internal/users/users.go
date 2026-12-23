@@ -17,6 +17,7 @@ import (
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/apierr"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/auth"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/db"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/groups"
 )
@@ -104,7 +105,7 @@ func errLastAdmin() error {
 // Patch changes a user's disabled state. The state is read on every request,
 // so disabling takes effect at once for sessions that are already open.
 func (s *Service) Patch(ctx context.Context, actorID, targetID int64, in PatchInput) (User, error) {
-	err := s.inTx(ctx, func(q *sqlc.Queries) error {
+	err := db.InTx(ctx, s.db, func(q *sqlc.Queries) error {
 		t, err := q.GetUserByID(ctx, targetID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return apierr.ErrNotFound()
@@ -173,7 +174,7 @@ func (s *Service) Delete(ctx context.Context, actorID, targetID int64) error {
 		}
 		s.unlinker.UnlinkAllForUser(ctx, targetID)
 	}
-	return s.inTx(ctx, func(q *sqlc.Queries) error {
+	return db.InTx(ctx, s.db, func(q *sqlc.Queries) error {
 		if err := s.checkDeletable(ctx, q, actorID, targetID); err != nil {
 			return err
 		}
@@ -219,21 +220,6 @@ func (s *Service) revokeInvites(ctx context.Context, q *sqlc.Queries, userID int
 		RevokedAt: sql.NullInt64{Int64: s.now().Unix(), Valid: true}, CreatedBy: sql.NullInt64{Int64: userID, Valid: true},
 	}); err != nil {
 		return fmt.Errorf("users: revoke invites: %w", err)
-	}
-	return nil
-}
-
-func (s *Service) inTx(ctx context.Context, fn func(q *sqlc.Queries) error) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("users: begin: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := fn(s.q.WithTx(tx)); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("users: commit: %w", err)
 	}
 	return nil
 }

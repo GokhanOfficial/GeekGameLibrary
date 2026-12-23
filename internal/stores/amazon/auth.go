@@ -238,18 +238,18 @@ func (c *Connector) CompleteLink(ctx context.Context, req stores.CompleteLinkReq
 	}
 	s := rr.Response.Success
 	if s == nil || s.Tokens.Bearer.AccessToken == "" || s.Tokens.Bearer.RefreshToken == "" {
-		return stores.LinkedAccount{}, upstreamf(op, "incomplete registration response")
+		return stores.LinkedAccount{}, stores.Upstreamf(op, "incomplete registration response")
 	}
 	externalID := strings.TrimSpace(s.Extensions.CustomerInfo.UserID)
 	if externalID == "" {
 		externalID = strings.TrimSpace(s.CustomerID)
 	}
 	if externalID == "" {
-		return stores.LinkedAccount{}, upstreamf(op, "no account id")
+		return stores.LinkedAccount{}, stores.Upstreamf(op, "no account id")
 	}
 	serial := p.Serial
 	if got := strings.TrimSpace(s.Extensions.DeviceInfo.DeviceSerialNumber); got != "" && got != serial {
-		return stores.LinkedAccount{}, upstreamf(op, "device serial mismatch")
+		return stores.LinkedAccount{}, stores.Upstreamf(op, "device serial mismatch")
 	}
 	cr := credentials{
 		V:               credentialsVersion,
@@ -260,7 +260,7 @@ func (c *Connector) CompleteLink(ctx context.Context, req stores.CompleteLinkReq
 	}
 	blob, err := cr.marshal()
 	if err != nil {
-		return stores.LinkedAccount{}, upstreamf(op, "cannot encode credentials")
+		return stores.LinkedAccount{}, stores.Upstreamf(op, "cannot encode credentials")
 	}
 	name := strings.TrimSpace(s.Extensions.CustomerInfo.GivenName)
 	if name == "" {
@@ -310,7 +310,7 @@ func (c *Connector) refresh(ctx context.Context, cr credentials) (credentials, e
 		return credentials{}, err
 	}
 	if tr.AccessToken == "" {
-		return credentials{}, upstreamf(op, "malformed token response")
+		return credentials{}, stores.Upstreamf(op, "malformed token response")
 	}
 	next := cr
 	next.AccessToken = tr.AccessToken

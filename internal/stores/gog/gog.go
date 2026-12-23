@@ -23,7 +23,6 @@
 package gog
 
 import (
-	"context"
 	"net/http"
 	"net/url"
 	"strings"
@@ -134,13 +133,4 @@ func (c *Connector) authURL() string {
 	q.Set("response_type", "code")
 	q.Set("layout", "client2")
 	return c.authBase + "/auth?" + q.Encode()
-}
-
-// requestError reports a failed round trip without leaking the request URL
-// (library URLs carry the account id) or the transport error text.
-func requestError(ctx context.Context, op string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return upstreamf(op, "request failed")
 }

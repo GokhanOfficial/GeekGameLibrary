@@ -20,6 +20,7 @@ import (
 	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"strconv"
@@ -156,4 +157,29 @@ func fullAAD(version byte, aad []byte) []byte {
 	out := make([]byte, 0, 1+len(aad))
 	out = append(out, version)
 	return append(out, aad...)
+}
+
+// tokenBytes is the size of a link token: enough that it cannot be guessed.
+const tokenBytes = 32
+
+// NewToken returns a random token for a link. Store only its HashToken.
+func NewToken() (string, error) {
+	raw := make([]byte, tokenBytes)
+	if _, err := rand.Read(raw); err != nil {
+		return "", fmt.Errorf("crypto: token: %w", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(raw), nil
+}
+
+// HashToken returns what the database stores of a token.
+func HashToken(token string) []byte {
+	sum := sha256.Sum256([]byte(token))
+	return sum[:]
+}
+
+// ValidToken reports whether s has the shape of a token, so malformed input
+// never reaches a query or a URL.
+func ValidToken(s string) bool {
+	b, err := base64.RawURLEncoding.DecodeString(s)
+	return err == nil && len(b) == tokenBytes
 }

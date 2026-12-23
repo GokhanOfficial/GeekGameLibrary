@@ -68,7 +68,7 @@ func (a *accountsAPI) list(w http.ResponseWriter, r *http.Request) {
 	p, _ := auth.PrincipalFrom(r.Context())
 	views, err := a.svc.List(r.Context(), p.UserID)
 	if err != nil {
-		internalError(w, r, a.log, err)
+		failRequest(a.log, w, r, err)
 		return
 	}
 	out := make([]accountJSON, len(views))
@@ -179,9 +179,8 @@ func (a *accountsAPI) steamCallback(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *accountsAPI) syncNow(w http.ResponseWriter, r *http.Request) {
-	id, ok := parsePathID(r, "id")
+	id, ok := pathID(w, r, "id")
 	if !ok {
-		notFound(w)
 		return
 	}
 	p, _ := auth.PrincipalFrom(r.Context())
@@ -200,7 +199,7 @@ func (a *accountsAPI) syncNow(w http.ResponseWriter, r *http.Request) {
 		notFound(w)
 		return
 	case err != nil:
-		internalError(w, r, a.log, err)
+		failRequest(a.log, w, r, err)
 		return
 	}
 	a.respondAccount(w, r, p.UserID, id, http.StatusAccepted)
@@ -209,7 +208,7 @@ func (a *accountsAPI) syncNow(w http.ResponseWriter, r *http.Request) {
 func (a *accountsAPI) respondAccount(w http.ResponseWriter, r *http.Request, userID, id int64, status int) {
 	views, err := a.svc.List(r.Context(), userID)
 	if err != nil {
-		internalError(w, r, a.log, err)
+		failRequest(a.log, w, r, err)
 		return
 	}
 	for _, v := range views {
@@ -222,9 +221,8 @@ func (a *accountsAPI) respondAccount(w http.ResponseWriter, r *http.Request, use
 }
 
 func (a *accountsAPI) setSteamKey(w http.ResponseWriter, r *http.Request) {
-	id, ok := parsePathID(r, "id")
+	id, ok := pathID(w, r, "id")
 	if !ok {
-		notFound(w)
 		return
 	}
 	var in struct {
@@ -242,9 +240,8 @@ func (a *accountsAPI) setSteamKey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *accountsAPI) clearSteamKey(w http.ResponseWriter, r *http.Request) {
-	id, ok := parsePathID(r, "id")
+	id, ok := pathID(w, r, "id")
 	if !ok {
-		notFound(w)
 		return
 	}
 	p, _ := auth.PrincipalFrom(r.Context())
@@ -256,9 +253,8 @@ func (a *accountsAPI) clearSteamKey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *accountsAPI) remove(w http.ResponseWriter, r *http.Request) {
-	id, ok := parsePathID(r, "id")
+	id, ok := pathID(w, r, "id")
 	if !ok {
-		notFound(w)
 		return
 	}
 	p, _ := auth.PrincipalFrom(r.Context())
@@ -289,7 +285,7 @@ type adminSyncJSON struct {
 func (a *accountsAPI) adminSync(w http.ResponseWriter, r *http.Request) {
 	rows, err := a.svc.AdminOverview(r.Context())
 	if err != nil {
-		internalError(w, r, a.log, err)
+		failRequest(a.log, w, r, err)
 		return
 	}
 	out := make([]adminSyncJSON, len(rows))
@@ -330,6 +326,6 @@ func (a *accountsAPI) fail(w http.ResponseWriter, r *http.Request, err error) {
 		a.log.WarnContext(r.Context(), "store request failed", "path", logPath(r), "err", err)
 		WriteError(w, http.StatusBadGateway, "upstream_error", "The store could not be reached or returned an unexpected response. Try again.")
 	default:
-		internalError(w, r, a.log, err)
+		failRequest(a.log, w, r, err)
 	}
 }
