@@ -21,11 +21,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- `GET /api/v1/libraries` returns `Library` objects without `gameCount`; library pages and snapshots still have the counts. Opening the app no longer waits for them.
+- An idle server uses less memory: database connections are capped and closed when unused.
+- The web app downloads only the fonts a page needs.
 - The library loads in pages of 60 games as you scroll; searching, filtering and sorting happen on the server (`GET /api/v1/libraries/{scope}/games`). `GET /api/v1/libraries/{scope}/recent` accepts `?hideObscure=true`. Search now also matches genres.
 - The library's "recently played" strip (Steam only) is now a "recently added" strip covering all stores, with new additions ranked ahead of initial account imports. `GET /api/v1/libraries/{scope}/recent` returns `RecentAddition` objects (`addedAt`, `store`, `coverUrl`) instead of `lastPlayedAt`.
 
 ### Removed
 
+- The unused title search index and the unused `raw` and `logo_url` columns (migration 13). The server copies the database first.
 - Local passwords, first-run setup, server-side sessions and the OIDC client, with `GGL_SETUP_TOKEN`, all `GGL_OIDC_*` settings, `compose.example.yml` and the endpoints `/setup`, `/setup/status`, `/auth/login`, `/auth/password`, `/auth/sessions` and `/auth/oidc/*`.
 - Changing the admin role in the admin panel. Kratos (`metadata_public.role`) or `ADMIN_EMAILS` decides who is an administrator.
 
@@ -35,6 +39,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Pages change at once on a slow connection. The next page used to wait, with the old one frozen, until all artwork had loaded.
+- One game SteamGridDB fails on no longer keeps all others without a banner; it is tried again after six hours.
+- New games get their cover, summary and banner even while IGDB's completion times or IGDB itself are unavailable.
+- The admin game search ignores case and accents in every language ("şehir", "pokemon").
 - A panic while syncing, matching, refreshing giveaways or checking a session no longer ends the server. A sync that panics is recorded as failed, keeps the library, and keeps the rotated Epic and GOG sign-in.
 - Asking for a manual sync while one is already running no longer uses up the 5-minute cooldown.
 - Stopping the server no longer waits for store matching to finish; it resumes after the restart.
