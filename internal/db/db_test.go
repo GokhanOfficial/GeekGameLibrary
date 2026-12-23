@@ -57,6 +57,28 @@ func TestPragmas(t *testing.T) {
 	}
 }
 
+func TestConnectionsAreBounded(t *testing.T) {
+	conn := openTemp(t)
+	ctx := t.Context()
+	var held []*sql.Conn
+	for range conn.Stats().MaxOpenConnections {
+		c, err := conn.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, c)
+	}
+	if n := len(held); n == 0 || n > 8 {
+		t.Fatalf("up to %d connections, want 1 to 8", n)
+	}
+	for _, c := range held {
+		_ = c.Close()
+	}
+	if s := conn.Stats(); s.Idle > 2 {
+		t.Errorf("%d idle connections keep their page cache", s.Idle)
+	}
+}
+
 func TestMigrateAndSettings(t *testing.T) {
 	ctx := context.Background()
 	conn := openTemp(t)
