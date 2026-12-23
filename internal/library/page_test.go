@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/devseed"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/textfold"
 )
 
 func (f *fx) page(user int64, sc Scope, q PageQuery) *Page {
@@ -194,7 +195,7 @@ func TestPageMatchesSnapshot(t *testing.T) {
 					continue
 				}
 				if q.Search != "" && !slices.ContainsFunc(append([]string{c.Title, c.SortTitle}, c.Genres...), func(s string) bool {
-					return strings.Contains(fold(s), fold(q.Search))
+					return strings.Contains(textfold.Fold(s), textfold.Fold(q.Search))
 				}) {
 					continue
 				}

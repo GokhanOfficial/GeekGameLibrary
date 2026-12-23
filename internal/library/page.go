@@ -13,13 +13,12 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"unicode"
 
 	"golang.org/x/text/collate"
 	"golang.org/x/text/language"
-	"golang.org/x/text/unicode/norm"
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/textfold"
 )
 
 // Page size limits of the paginated listing (D31).
@@ -82,22 +81,9 @@ type Page struct {
 	ETag          string          `json:"-"`
 }
 
-// fold lowercases and strips accents so that "ı"/"i" and "é"/"e" match. It
-// mirrors fold in web/src/api/mock/library.ts, including Turkish casing of "I"/"İ".
-func fold(s string) string {
-	s = strings.ToLowerSpecial(unicode.TurkishCase, s)
-	s = norm.NFD.String(strings.ReplaceAll(s, "ı", "i"))
-	return strings.Map(func(r rune) rune {
-		if r >= 0x0300 && r <= 0x036F { // combining diacritical marks
-			return -1
-		}
-		return r
-	}, s)
-}
-
 // Cache genre matches within a search. Games often share a genre list.
 func matches(g *sqlc.LibGameIndexRow, needle string, genres map[string]bool) bool {
-	has := func(s string) bool { return strings.Contains(fold(s), needle) }
+	has := func(s string) bool { return strings.Contains(textfold.Fold(s), needle) }
 	if has(g.Title) || (g.Title != g.SortTitle && has(g.SortTitle)) {
 		return true
 	}
@@ -157,7 +143,7 @@ func (s *Service) Page(ctx context.Context, userID int64, sc Scope, q PageQuery)
 	q.Offset = max(q.Offset, 0)
 
 	p := &Page{Summary: v.summary, Offset: q.Offset, Limit: q.Limit}
-	needle := fold(strings.TrimSpace(q.Search))
+	needle := textfold.Fold(strings.TrimSpace(q.Search))
 	members := len(v.summary.Members)
 	var present, want storeMask
 	for _, st := range q.Stores {

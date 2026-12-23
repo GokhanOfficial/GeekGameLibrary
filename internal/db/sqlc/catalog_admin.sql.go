@@ -199,63 +199,33 @@ func (q *Queries) AdminProductsOfGames(ctx context.Context, gameIds []sql.NullIn
 	return items, nil
 }
 
-const adminSearchGames = `-- name: AdminSearchGames :many
+const adminSearchIndex = `-- name: AdminSearchIndex :many
 
-SELECT g.id, g.title, g.sort_title, g.normalized_title, g.igdb_id, g.summary, g.genres, g.release_date, g.cover_url, g.hero_url, g.logo_url, g.metadata_source, g.metadata_updated_at, g.created_at, g.hero_source, g.sgdb_checked_at, g.igdb_normalized_title, g.igdb_rating_count, g.igdb_critic_count, g.igdb_hypes, g.igdb_age_ratings_count, g.ttb_hastily_s, g.ttb_normally_s, g.ttb_completely_s, g.ttb_count, g.ttb_checked_at FROM games g
-WHERE ?1 = ''
-   OR instr(lower(g.title), lower(?1)) > 0
-   OR CAST(g.id AS TEXT) = ?1
-   OR EXISTS (SELECT 1 FROM store_products p WHERE p.game_id = g.id AND instr(lower(p.title), lower(?1)) > 0)
+SELECT g.id, g.title, CAST(COALESCE(group_concat(p.title, char(10)), '') AS TEXT) AS product_titles
+FROM games g LEFT JOIN store_products p ON p.game_id = g.id
+GROUP BY g.id
 ORDER BY g.sort_title COLLATE NOCASE, g.id
-LIMIT ?2
 `
 
-type AdminSearchGamesParams struct {
-	Q       interface{}
-	MaxRows int64
+type AdminSearchIndexRow struct {
+	ID            int64
+	Title         string
+	ProductTitles string
 }
 
 // Admin catalog: search canonical games with their products, merge and split.
-// q matches game titles, product titles and a numeric game id; an empty q
-// lists everything. instr() is used instead of LIKE so user input never
-// needs escaping.
-func (q *Queries) AdminSearchGames(ctx context.Context, arg AdminSearchGamesParams) ([]Game, error) {
-	rows, err := q.db.QueryContext(ctx, adminSearchGames, arg.Q, arg.MaxRows)
+// Everything the admin search looks at, in display order. The match itself runs
+// in Go, because SQLite folds case for ASCII letters only.
+func (q *Queries) AdminSearchIndex(ctx context.Context) ([]AdminSearchIndexRow, error) {
+	rows, err := q.db.QueryContext(ctx, adminSearchIndex)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Game
+	var items []AdminSearchIndexRow
 	for rows.Next() {
-		var i Game
-		if err := rows.Scan(
-			&i.ID,
-			&i.Title,
-			&i.SortTitle,
-			&i.NormalizedTitle,
-			&i.IgdbID,
-			&i.Summary,
-			&i.Genres,
-			&i.ReleaseDate,
-			&i.CoverUrl,
-			&i.HeroUrl,
-			&i.LogoUrl,
-			&i.MetadataSource,
-			&i.MetadataUpdatedAt,
-			&i.CreatedAt,
-			&i.HeroSource,
-			&i.SgdbCheckedAt,
-			&i.IgdbNormalizedTitle,
-			&i.IgdbRatingCount,
-			&i.IgdbCriticCount,
-			&i.IgdbHypes,
-			&i.IgdbAgeRatingsCount,
-			&i.TtbHastilyS,
-			&i.TtbNormallyS,
-			&i.TtbCompletelyS,
-			&i.TtbCount,
-			&i.TtbCheckedAt,
-		); err != nil {
+		var i AdminSearchIndexRow
+		if err := rows.Scan(&i.ID, &i.Title, &i.ProductTitles); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

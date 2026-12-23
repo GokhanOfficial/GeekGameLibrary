@@ -299,6 +299,14 @@ func TestSearchGames(t *testing.T) {
 	if byID := search(strconv.FormatInt(mario, 10)); len(byID) != 1 || byID[0].ID != mario {
 		t.Fatalf("search by game id = %+v", byID)
 	}
+	// Case and accents do not matter, in any language the UI has.
+	h.newGame("ÉTOILE Şehir", 0, "")
+	h.place(h.product("gog", "4", "Pokémon Ünlü", "", false), h.newGame("Other", 0, ""), "title")
+	for _, q := range []string{"étoile", "etoile", "şehir", "ŞEHİR", "sehir", "pokemon", "POKÉMON", "ünlü"} {
+		if n := len(search(q)); n != 1 {
+			t.Errorf("%q: %d hits, want 1", q, n)
+		}
+	}
 	if lim, _ := h.svc.SearchGames(ctx, "", 2); len(lim) != 2 {
 		t.Fatalf("limit ignored: %d", len(lim))
 	}
