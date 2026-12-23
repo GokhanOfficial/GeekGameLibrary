@@ -3,6 +3,7 @@ import { useRefreshAfterSync } from '@/api/accounts'
 import { useLibraries, useMe } from '@/api/queries'
 import { ToastProvider } from '@/components/ui/toast'
 import { cssVars } from '@/lib/members'
+import { usePreloadPages } from '@/hooks/use-preload-pages'
 import { useApplyUserPreferences } from '@/lib/preferences'
 import { Rail } from './Rail'
 import { SessionBanner } from './SessionBanner'
@@ -29,6 +30,7 @@ type ShellProps = {
 function Shell({ user, libraries, scope }: ShellProps) {
   useApplyUserPreferences(user)
   useRefreshAfterSync()
+  usePreloadPages(user.role === 'admin')
   return (
     <div className="app" style={cssVars({ '--me-h': user.avatarHue })}>
       <Rail user={user} libraries={libraries} activeScope={scope} />

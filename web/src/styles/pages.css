@@ -994,3 +994,14 @@ table.data .num {
     max-width: none;
   }
 }
+
+.page-pending {
+  display: grid;
+  min-height: 40vh;
+  place-items: center;
+  color: var(--dim);
+}
+.page-pending .more-spin {
+  width: 26px;
+  height: 26px;
+}

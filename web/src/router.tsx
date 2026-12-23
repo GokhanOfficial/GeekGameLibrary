@@ -10,6 +10,7 @@ import {
 import { librariesQuery, meQuery } from '@/api/queries'
 import { AppError } from '@/components/auth/AppError'
 import { NotFound } from '@/components/auth/NotFound'
+import { PagePending } from '@/components/page/PagePending'
 import { AppShell } from '@/components/shell/AppShell'
 import { defaultScope } from '@/lib/scope'
 import { ApiError } from '@/api/client'
@@ -162,6 +163,10 @@ export function createAppRouter(queryClient: QueryClient) {
     parseSearch,
     stringifySearch,
     defaultPreload: 'intent',
+    // Never freeze on the old page while the code of the next one is on its way.
+    defaultPendingComponent: PagePending,
+    defaultPendingMs: 150,
+    defaultPendingMinMs: 0,
     // Back/Forward return to where the page was; new routes still start at the top.
     scrollRestoration: true,
   })
