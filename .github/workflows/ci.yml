@@ -1,17 +1,18 @@
 name: CI
 
+# Pushes to main and tags run these jobs through publish.yml, which publishes
+# only when they pass. No path filter here: the jobs are required checks on main,
+# and a skipped workflow would leave a docs-only pull request waiting forever.
 on:
   pull_request:
-    paths-ignore: ['**.md', 'docs/**', '.github/dependabot.yml']
-  push:
-    paths-ignore: ['**.md', 'docs/**', '.github/dependabot.yml']
-    branches: [main]
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # A newer push replaces the run of its pull request, never one that publishes.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
