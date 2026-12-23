@@ -29,6 +29,8 @@ export function useRefreshAfterSync() {
     const now = new Map(before)
     let finished = false
     for (const a of accounts) {
+      // Not recorded: the page may have opened after the games were stored but
+      // before they were matched, and must still refetch then.
       if (a.syncing) continue
       if (before && before.get(a.id) !== a.lastSuccessAt) finished = true
       now.set(a.id, a.lastSuccessAt)

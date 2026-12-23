@@ -1,12 +1,12 @@
 import { QueryClient, QueryClientProvider, useInfiniteQuery } from '@tanstack/react-query'
 import { act, renderHook, waitFor } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useCreateGroup, useAddMember } from '@/api/groups'
 import { useCompleteLink, useRefreshAfterSync, useSyncAccount } from '@/api/accounts'
 import { useCreateAdminInvite, useUpdateAdminSettings } from '@/api/admin'
 import { libraryGamesInfiniteQuery } from '@/api/queries'
 import { ApiError } from '@/api/client'
-import { keys } from '@/api/queries'
+import { keys, useAccounts } from '@/api/queries'
 import type { StoreAccount } from '@/api/types'
 import { stubServer } from './server'
 
@@ -38,38 +38,67 @@ describe('refresh after a sync', () => {
   const account = (patch: Partial<StoreAccount>) => ({ id: 9, syncing: false, lastSuccessAt: null, ...patch }) as StoreAccount
   const stale = ['library', 'me'] as const
 
-  function start(accounts: StoreAccount[]) {
+  async function start(accounts: StoreAccount[]) {
     stubServer({ 'GET /api/v1/accounts': { json: accounts } })
-    const { client } = setup(() => useRefreshAfterSync())
+    const { client, result } = setup(() => {
+      useRefreshAfterSync()
+      return useAccounts().data
+    })
     client.setQueryData(stale, 'games')
+    // The query client notifies on a timer. Without waiting for each report to
+    // be rendered, the hook would see only the last one.
+    const rendered = (next: StoreAccount[]) => waitFor(() => expect(result.current).toEqual(next))
+    await rendered(accounts)
     const refreshed = () => client.getQueryState(stale)!.isInvalidated
-    const report = (next: StoreAccount[]) => act(() => { client.setQueryData(keys.accounts, next) })
-    return { client, refreshed, report }
+    const report = async (next: StoreAccount[]) => {
+      act(() => { client.setQueryData(keys.accounts, next) })
+      await rendered(next)
+    }
+    return { refreshed, report }
   }
 
   it('refetches the libraries when the account is idle again, not when its games are only stored', async () => {
-    const { client, refreshed, report } = start([account({ lastSuccessAt: 'before' })])
-    await waitFor(() => expect(client.getQueryData(keys.accounts)).toBeDefined())
-    report([account({ syncing: true, lastSuccessAt: 'before' })])
-    report([account({ syncing: true, lastSuccessAt: 'after' })]) // still matching the new games
+    const { refreshed, report } = await start([account({ lastSuccessAt: 'before' })])
+    await report([account({ syncing: true, lastSuccessAt: 'before' })])
+    await report([account({ syncing: true, lastSuccessAt: 'after' })]) // still matching the new games
     expect(refreshed()).toBe(false)
-    report([account({ lastSuccessAt: 'after' })])
-    await waitFor(() => expect(refreshed()).toBe(true))
+    await report([account({ lastSuccessAt: 'after' })])
+    expect(refreshed()).toBe(true)
   })
 
-  it('notices the first sync of an account that was already running', async () => {
-    const { client, refreshed, report } = start([account({ syncing: true })])
-    await waitFor(() => expect(client.getQueryData(keys.accounts)).toBeDefined())
-    report([account({ lastSuccessAt: 'first' })])
-    await waitFor(() => expect(refreshed()).toBe(true))
+  it('notices the end of a sync that was matching its games when the page opened', async () => {
+    const { refreshed, report } = await start([account({ syncing: true, lastSuccessAt: 'new' })])
+    expect(refreshed()).toBe(false)
+    await report([account({ lastSuccessAt: 'new' })])
+    expect(refreshed()).toBe(true)
   })
 
   it('leaves the libraries alone when nothing new was synced', async () => {
-    const { client, refreshed, report } = start([account({ lastSuccessAt: 'before' })])
-    await waitFor(() => expect(client.getQueryData(keys.accounts)).toBeDefined())
-    report([account({ syncing: true, lastSuccessAt: 'before' })])
-    report([account({ status: 'error', lastSuccessAt: 'before' })])
+    const { refreshed, report } = await start([account({ lastSuccessAt: 'before' })])
+    await report([account({ syncing: true, lastSuccessAt: 'before' })])
+    await report([account({ status: 'error', lastSuccessAt: 'before' })])
     expect(refreshed()).toBe(false)
+  })
+})
+
+describe('account polling', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('finds a sync the server started and follows it to its end', async () => {
+    vi.useFakeTimers()
+    const at = (syncing: boolean, lastSuccessAt: string) => ({ json: [{ id: 9, syncing, lastSuccessAt }] })
+    const server = stubServer({ 'GET /api/v1/accounts': [at(false, 'before'), at(true, 'before'), at(false, 'after')] })
+    const { client } = setup(() => useRefreshAfterSync())
+    client.setQueryData(['library', 'me'], 'games')
+    const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+    await pass(100)
+    expect(server.calls).toHaveLength(1)
+    await pass(60_000)
+    expect(server.calls).toHaveLength(2)
+    expect(client.getQueryState(['library', 'me'])!.isInvalidated).toBe(false)
+    await pass(3_000)
+    expect(server.calls).toHaveLength(3)
+    expect(client.getQueryState(['library', 'me'])!.isInvalidated).toBe(true)
   })
 })
 

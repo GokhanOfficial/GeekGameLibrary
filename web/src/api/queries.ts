@@ -177,12 +177,15 @@ export const useRecent = (scope: string, hideObscure: boolean, enabled: boolean)
 export const useGameDetail = (id: number | null, scope: string) =>
   useQuery({ ...gameQuery(id ?? 0, scope), enabled: id !== null })
 
-/** Polls while any account is syncing so the badge and spinner stay live. */
+/**
+ * Polls while any account is syncing so the badge and spinner stay live, and
+ * slowly otherwise, to notice syncs the server starts on its own schedule.
+ */
 export const useAccounts = (enabled = true) =>
   useQuery({
     ...accountsQuery,
     enabled,
-    refetchInterval: (q) => (q.state.data?.some((a) => a.syncing) ? 2500 : false),
+    refetchInterval: (q) => (q.state.data?.some((a) => a.syncing) ? 2500 : 60_000),
   })
 
 /** Query keys are shared across users, so discard the previous session first. */
