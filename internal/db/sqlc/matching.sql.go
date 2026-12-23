@@ -234,7 +234,7 @@ func (q *Queries) MatchFindGameByTitle(ctx context.Context, normalizedTitle stri
 }
 
 const matchGameByIGDB = `-- name: MatchGameByIGDB :one
-SELECT id, title, sort_title, normalized_title, igdb_id, summary, genres, release_date, cover_url, hero_url, logo_url, metadata_source, metadata_updated_at, created_at, hero_source, sgdb_checked_at, igdb_normalized_title, igdb_rating_count, igdb_critic_count, igdb_hypes, igdb_age_ratings_count, ttb_hastily_s, ttb_normally_s, ttb_completely_s, ttb_count, ttb_checked_at FROM games WHERE igdb_id = ?
+SELECT id, title, sort_title, normalized_title, igdb_id, summary, genres, release_date, cover_url, hero_url, metadata_source, metadata_updated_at, created_at, hero_source, sgdb_checked_at, igdb_normalized_title, igdb_rating_count, igdb_critic_count, igdb_hypes, igdb_age_ratings_count, ttb_hastily_s, ttb_normally_s, ttb_completely_s, ttb_count, ttb_checked_at FROM games WHERE igdb_id = ?
 `
 
 func (q *Queries) MatchGameByIGDB(ctx context.Context, igdbID sql.NullInt64) (Game, error) {
@@ -251,7 +251,6 @@ func (q *Queries) MatchGameByIGDB(ctx context.Context, igdbID sql.NullInt64) (Ga
 		&i.ReleaseDate,
 		&i.CoverUrl,
 		&i.HeroUrl,
-		&i.LogoUrl,
 		&i.MetadataSource,
 		&i.MetadataUpdatedAt,
 		&i.CreatedAt,
@@ -283,7 +282,7 @@ func (q *Queries) MatchGameProductCount(ctx context.Context, gameID sql.NullInt6
 }
 
 const matchGetGame = `-- name: MatchGetGame :one
-SELECT id, title, sort_title, normalized_title, igdb_id, summary, genres, release_date, cover_url, hero_url, logo_url, metadata_source, metadata_updated_at, created_at, hero_source, sgdb_checked_at, igdb_normalized_title, igdb_rating_count, igdb_critic_count, igdb_hypes, igdb_age_ratings_count, ttb_hastily_s, ttb_normally_s, ttb_completely_s, ttb_count, ttb_checked_at FROM games WHERE id = ?
+SELECT id, title, sort_title, normalized_title, igdb_id, summary, genres, release_date, cover_url, hero_url, metadata_source, metadata_updated_at, created_at, hero_source, sgdb_checked_at, igdb_normalized_title, igdb_rating_count, igdb_critic_count, igdb_hypes, igdb_age_ratings_count, ttb_hastily_s, ttb_normally_s, ttb_completely_s, ttb_count, ttb_checked_at FROM games WHERE id = ?
 `
 
 func (q *Queries) MatchGetGame(ctx context.Context, id int64) (Game, error) {
@@ -300,7 +299,6 @@ func (q *Queries) MatchGetGame(ctx context.Context, id int64) (Game, error) {
 		&i.ReleaseDate,
 		&i.CoverUrl,
 		&i.HeroUrl,
-		&i.LogoUrl,
 		&i.MetadataSource,
 		&i.MetadataUpdatedAt,
 		&i.CreatedAt,
@@ -321,7 +319,7 @@ func (q *Queries) MatchGetGame(ctx context.Context, id int64) (Game, error) {
 }
 
 const matchGetProduct = `-- name: MatchGetProduct :one
-SELECT id, store, store_product_id, title, game_id, match_source, match_locked, matched_at, cover_url, hero_url, launch_ref, store_url, raw, created_at, updated_at, external_ids, igdb_id, igdb_checked_at FROM store_products WHERE id = ?
+SELECT id, store, store_product_id, title, game_id, match_source, match_locked, matched_at, cover_url, hero_url, launch_ref, store_url, created_at, updated_at, external_ids, igdb_id, igdb_checked_at FROM store_products WHERE id = ?
 `
 
 func (q *Queries) MatchGetProduct(ctx context.Context, id int64) (StoreProduct, error) {
@@ -340,7 +338,6 @@ func (q *Queries) MatchGetProduct(ctx context.Context, id int64) (StoreProduct, 
 		&i.HeroUrl,
 		&i.LaunchRef,
 		&i.StoreUrl,
-		&i.Raw,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.ExternalIds,
@@ -566,7 +563,7 @@ func (q *Queries) MatchListIGDBGameTitles(ctx context.Context) ([]MatchListIGDBG
 
 const matchListIGDBPending = `-- name: MatchListIGDBPending :many
 
-SELECT id, store, store_product_id, title, game_id, match_source, match_locked, matched_at, cover_url, hero_url, launch_ref, store_url, raw, created_at, updated_at, external_ids, igdb_id, igdb_checked_at FROM store_products
+SELECT id, store, store_product_id, title, game_id, match_source, match_locked, matched_at, cover_url, hero_url, launch_ref, store_url, created_at, updated_at, external_ids, igdb_id, igdb_checked_at FROM store_products
 WHERE igdb_checked_at IS NULL AND match_locked = 0
 ORDER BY id
 LIMIT ?
@@ -597,7 +594,6 @@ func (q *Queries) MatchListIGDBPending(ctx context.Context, limit int64) ([]Stor
 			&i.HeroUrl,
 			&i.LaunchRef,
 			&i.StoreUrl,
-			&i.Raw,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.ExternalIds,
@@ -618,7 +614,7 @@ func (q *Queries) MatchListIGDBPending(ctx context.Context, limit int64) ([]Stor
 }
 
 const matchListIGDBStale = `-- name: MatchListIGDBStale :many
-SELECT id, store, store_product_id, title, game_id, match_source, match_locked, matched_at, cover_url, hero_url, launch_ref, store_url, raw, created_at, updated_at, external_ids, igdb_id, igdb_checked_at FROM store_products
+SELECT id, store, store_product_id, title, game_id, match_source, match_locked, matched_at, cover_url, hero_url, launch_ref, store_url, created_at, updated_at, external_ids, igdb_id, igdb_checked_at FROM store_products
 WHERE igdb_id IS NULL AND igdb_checked_at IS NOT NULL AND igdb_checked_at < ? AND match_locked = 0
 ORDER BY igdb_checked_at, id
 LIMIT ?
@@ -652,7 +648,6 @@ func (q *Queries) MatchListIGDBStale(ctx context.Context, arg MatchListIGDBStale
 			&i.HeroUrl,
 			&i.LaunchRef,
 			&i.StoreUrl,
-			&i.Raw,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.ExternalIds,
@@ -761,7 +756,7 @@ func (q *Queries) MatchListUnclaimedGames(ctx context.Context) ([]MatchListUncla
 
 const matchListUnmatched = `-- name: MatchListUnmatched :many
 
-SELECT id, store, store_product_id, title, game_id, match_source, match_locked, matched_at, cover_url, hero_url, launch_ref, store_url, raw, created_at, updated_at, external_ids, igdb_id, igdb_checked_at FROM store_products
+SELECT id, store, store_product_id, title, game_id, match_source, match_locked, matched_at, cover_url, hero_url, launch_ref, store_url, created_at, updated_at, external_ids, igdb_id, igdb_checked_at FROM store_products
 WHERE game_id IS NULL AND match_locked = 0
 ORDER BY id
 LIMIT ?
@@ -790,7 +785,6 @@ func (q *Queries) MatchListUnmatched(ctx context.Context, limit int64) ([]StoreP
 			&i.HeroUrl,
 			&i.LaunchRef,
 			&i.StoreUrl,
-			&i.Raw,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.ExternalIds,

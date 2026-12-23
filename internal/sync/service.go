@@ -528,7 +528,6 @@ func (s *Service) apply(ctx context.Context, acct sqlc.StoreAccount, fetched []s
 			HeroUrl:        httpsURL(it.HeroURL),
 			LaunchRef:      capped(it.LaunchRef),
 			StoreUrl:       capped(it.StoreURL),
-			Raw:            rawJSON(it.Raw),
 			ExternalIds:    externalIDsJSON(it.ExternalIDs),
 			CreatedAt:      now.Unix(),
 			UpdatedAt:      now.Unix(),
@@ -645,13 +644,6 @@ func externalIDsJSON(ids map[string]string) sql.NullString {
 		return sql.NullString{}
 	}
 	return sql.NullString{String: string(b), Valid: true}
-}
-
-func rawJSON(r json.RawMessage) sql.NullString {
-	if len(r) == 0 || len(r) > 32<<10 || !json.Valid(r) {
-		return sql.NullString{}
-	}
-	return sql.NullString{String: string(r), Valid: true}
 }
 
 func nullInt(v *int64) sql.NullInt64 {

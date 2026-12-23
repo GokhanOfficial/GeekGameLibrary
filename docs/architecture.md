@@ -65,7 +65,7 @@ All ids are integers unless noted. Timestamps are UTC Unix seconds.
 | `store_credentials` | Encrypted secrets per account | PK `account_id`, `ciphertext`, `key_version`, `expires_at` |
 | `pending_auth` | In-flight link flows (PKCE verifier, device serial, OpenID nonce) | `user_id`, `store`, `ciphertext`, `expires_at` |
 | `games` | Canonical games | `title`, `sort_title`, `normalized_title`, `igdb_id` (unique, nullable), `summary`, `genres` (JSON), `release_date`, artwork URLs, IGDB recognition counts (`igdb_rating_count`, `igdb_critic_count`, `igdb_hypes`, `igdb_age_ratings_count`), IGDB completion estimates in seconds (`ttb_hastily_s`, `ttb_normally_s`, `ttb_completely_s`), submission count (`ttb_count`, NULL until fetched) and `ttb_checked_at` |
-| `store_products` | A product in one store's catalog | unique (`store`, `store_product_id`), `title`, `game_id`, `match_source` (`igdb`/`title`/`new`/`manual`), `match_locked`, store artwork URLs, `launch_ref`, `store_url`, `raw` (JSON), `external_ids` (JSON, connector ids for IGDB), `igdb_id` (what IGDB resolved them to), `igdb_checked_at` |
+| `store_products` | A product in one store's catalog | unique (`store`, `store_product_id`), `title`, `game_id`, `match_source` (`igdb`/`title`/`new`/`manual`), `match_locked`, store artwork URLs, `launch_ref`, `store_url`, `external_ids` (JSON, connector ids for IGDB), `igdb_id` (what IGDB resolved them to), `igdb_checked_at` |
 | `ownerships` | Account owns product | PK (`account_id`, `product_id`), `playtime_minutes`, `last_played_at`, `first_seen_at`, `missing_since` |
 | `hidden_games` | User hides a game from group views | PK (`user_id`, `game_id`) |
 | `giveaways` | Source snapshots of free-to-keep offers (D32) | Integer primary key, unique `(source, external_id)`, shop and redemption store, claim and details URLs, active window, `last_seen_at`, `missing_since` |
@@ -74,7 +74,6 @@ All ids are integers unless noted. Timestamps are UTC Unix seconds.
 | `giveaway_sync` | Giveaway refresh health | Primary key `source`, last successful `updated_at`, nullable `last_error` code |
 | `user_oidc_identities` | Identities from the former OIDC sign-in, read only to link accounts (D34) | PK (`issuer`, `subject`), `user_id`, `email`, `created_at` |
 | `settings` | Admin-panel runtime settings | `key`, `value` (JSON) |
-| `games_fts` | FTS5 index over `games.title` | maintained by triggers |
 
 Visibility rule: a game is visible in group G to a member when at least one member of G owns it through a non-missing ownership and that owner has not hidden it. A user's own library ignores `hidden_games`.
 

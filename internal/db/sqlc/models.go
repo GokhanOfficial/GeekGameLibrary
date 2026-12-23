@@ -19,7 +19,6 @@ type Game struct {
 	ReleaseDate         sql.NullString
 	CoverUrl            sql.NullString
 	HeroUrl             sql.NullString
-	LogoUrl             sql.NullString
 	MetadataSource      string
 	MetadataUpdatedAt   sql.NullInt64
 	CreatedAt           int64
@@ -35,10 +34,6 @@ type Game struct {
 	TtbCompletelyS      sql.NullInt64
 	TtbCount            sql.NullInt64
 	TtbCheckedAt        sql.NullInt64
-}
-
-type GamesFt struct {
-	Title string
 }
 
 type Giveaway struct {
@@ -191,7 +186,6 @@ type StoreProduct struct {
 	HeroUrl        sql.NullString
 	LaunchRef      sql.NullString
 	StoreUrl       sql.NullString
-	Raw            sql.NullString
 	CreatedAt      int64
 	UpdatedAt      int64
 	ExternalIds    sql.NullString

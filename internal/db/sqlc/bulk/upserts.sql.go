@@ -44,15 +44,14 @@ func (q *Queries) SyncUpsertOwnership(ctx context.Context, arg SyncUpsertOwnersh
 }
 
 const syncUpsertProduct = `-- name: SyncUpsertProduct :one
-INSERT INTO store_products (store, store_product_id, title, cover_url, hero_url, launch_ref, store_url, raw, external_ids, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO store_products (store, store_product_id, title, cover_url, hero_url, launch_ref, store_url, external_ids, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (store, store_product_id) DO UPDATE SET
     title      = excluded.title,
     cover_url  = COALESCE(excluded.cover_url, store_products.cover_url),
     hero_url   = COALESCE(excluded.hero_url, store_products.hero_url),
     launch_ref = COALESCE(excluded.launch_ref, store_products.launch_ref),
     store_url  = COALESCE(excluded.store_url, store_products.store_url),
-    raw        = COALESCE(excluded.raw, store_products.raw),
     external_ids = COALESCE(excluded.external_ids, store_products.external_ids),
     -- New or changed external ids queue the product for another IGDB lookup.
     -- SET expressions see the row as it was before this update.
@@ -71,7 +70,6 @@ type SyncUpsertProductParams struct {
 	HeroUrl        sql.NullString
 	LaunchRef      sql.NullString
 	StoreUrl       sql.NullString
-	Raw            sql.NullString
 	ExternalIds    sql.NullString
 	CreatedAt      int64
 	UpdatedAt      int64
@@ -87,7 +85,6 @@ func (q *Queries) SyncUpsertProduct(ctx context.Context, arg SyncUpsertProductPa
 		arg.HeroUrl,
 		arg.LaunchRef,
 		arg.StoreUrl,
-		arg.Raw,
 		arg.ExternalIds,
 		arg.CreatedAt,
 		arg.UpdatedAt,

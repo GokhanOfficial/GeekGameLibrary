@@ -11,7 +11,6 @@ package amazon
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -33,8 +32,6 @@ type entitlement struct {
 		ID            string `json:"id"`
 		Title         string `json:"title"`
 		ASIN          string `json:"asin"`
-		SKU           string `json:"sku"`
-		Type          string `json:"type"`
 		ProductLine   string `json:"productLine"`
 		ProductDetail struct {
 			IconURL string `json:"iconUrl"`
@@ -185,13 +182,6 @@ func buildItem(id string, e entitlement) stores.OwnedItem {
 	if asin := strings.TrimSpace(p.ASIN); asin != "" {
 		ids["amazon_asin"] = asin
 	}
-	raw, _ := json.Marshal(struct {
-		ID          string `json:"id"`
-		ASIN        string `json:"asin,omitempty"`
-		SKU         string `json:"sku,omitempty"`
-		Type        string `json:"type,omitempty"`
-		ProductLine string `json:"product_line,omitempty"`
-	}{id, p.ASIN, p.SKU, p.Type, p.ProductLine})
 	return stores.OwnedItem{
 		ProductID:   id,
 		Title:       title,
@@ -199,7 +189,6 @@ func buildItem(id string, e entitlement) stores.OwnedItem {
 		HeroURL:     hero,
 		LaunchRef:   fmt.Sprintf(launchURLFormat, url.PathEscape(id)),
 		ExternalIDs: ids,
-		Raw:         raw,
 	}
 }
 

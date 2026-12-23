@@ -471,19 +471,6 @@ func TestFetchLibraryValidToken(t *testing.T) {
 	if b.HeroURL != "https://images-3.gog-statics.com/bbbb2222_bg.jpg" {
 		t.Errorf("HeroURL = %q", b.HeroURL)
 	}
-	// Raw: valid JSON, no tokens, certificates or ownership dates.
-	var raw map[string]any
-	if err := json.Unmarshal(a.Raw, &raw); err != nil {
-		t.Fatalf("Raw: %v", err)
-	}
-	if raw["id"] != "1001" || raw["slug"] != "fake_quest" {
-		t.Errorf("Raw = %s", a.Raw)
-	}
-	for _, bad := range []string{"fake-cert", "fake-access", "owned_since", "email"} {
-		if strings.Contains(string(a.Raw), bad) {
-			t.Errorf("Raw leaks %q: %s", bad, a.Raw)
-		}
-	}
 }
 
 func TestFetchLibraryRefreshesNearExpiry(t *testing.T) {

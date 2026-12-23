@@ -24,7 +24,7 @@ const (
 // batchSize bounds one transaction of MatchUnmatched.
 const batchSize = 500
 
-// Result describes what MatchProduct did.
+// Result describes what matchProduct did.
 type Result struct {
 	GameID int64
 	// Source is "title" (attached to an existing game), "new" (a game was
@@ -34,14 +34,10 @@ type Result struct {
 	Skipped bool
 }
 
-// MatchProduct attaches p to a game. Match-locked products are never
+// matchProduct attaches p to a game. Match-locked products are never
 // touched. Otherwise p joins the game with the same normalized title or, when
 // there is none, a new game is created from the product. q must run inside a
 // transaction when the caller needs find-or-create to be atomic.
-func MatchProduct(ctx context.Context, q *sqlc.Queries, p sqlc.StoreProduct) (Result, error) {
-	return matchProduct(ctx, q, p, time.Now())
-}
-
 func matchProduct(ctx context.Context, q *sqlc.Queries, p sqlc.StoreProduct, now time.Time) (Result, error) {
 	if p.MatchLocked != 0 {
 		return Result{Skipped: true, GameID: p.GameID.Int64}, nil

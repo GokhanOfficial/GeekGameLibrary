@@ -20,7 +20,6 @@ type ownedGame struct {
 	Name            string `json:"name"`
 	PlaytimeForever int64  `json:"playtime_forever"`
 	RTimeLastPlayed int64  `json:"rtime_last_played"`
-	ImgIconURL      string `json:"img_icon_url,omitempty"`
 }
 
 type ownedGamesResponse struct {
@@ -104,11 +103,6 @@ func (c *Connector) item(g ownedGame, art map[int64]artwork) stores.OwnedItem {
 	if !ok {
 		a = c.classicArtwork(g.AppID)
 	}
-	raw, _ := json.Marshal(struct {
-		AppID      int64  `json:"appid"`
-		Name       string `json:"name"`
-		ImgIconURL string `json:"img_icon_url,omitempty"`
-	}{g.AppID, g.Name, g.ImgIconURL})
 	return stores.OwnedItem{
 		ProductID:       id,
 		Title:           title,
@@ -119,7 +113,6 @@ func (c *Connector) item(g ownedGame, art map[int64]artwork) stores.OwnedItem {
 		LaunchRef:       "steam://rungameid/" + id,
 		StoreURL:        c.store + "/app/" + id,
 		ExternalIDs:     map[string]string{"steam": id},
-		Raw:             raw,
 	}
 }
 
