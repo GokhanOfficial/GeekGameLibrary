@@ -51,6 +51,8 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		return serve(getenv, stderr)
 	case "healthcheck":
 		return healthcheck(getenv, stderr)
+	case "backup":
+		return backup(args[1:], getenv, stdout, stderr)
 	case "link-user":
 		return linkUser(args[1:], getenv, stdout, stderr)
 	case "dev-seed": // hidden: gated by GGL_DEV_SEED=1, see devseed.go
@@ -74,6 +76,8 @@ func usage(w io.Writer) {
 Commands:
   serve        Run the server (default)
   healthcheck  Probe the local server's /healthz and exit 0 or 1
+  backup       Copy the database while the server runs, and print the path:
+               ggl backup [--dir <directory>] [--keep <count>]
   link-user    Link an existing user to a Kratos identity:
                ggl link-user <username> <identity-id>
   version      Print the version
@@ -129,7 +133,10 @@ func runServer(ctx context.Context, cfg config.Config, getenv func(string) strin
 	}
 	defer conn.Close()
 
-	applied, err := db.Migrate(ctx, conn)
+	applied, snapshot, err := db.Upgrade(ctx, conn, cfg.DataDir)
+	if snapshot != "" {
+		log.Info("backed up the database before migrating", "path", snapshot)
+	}
 	if err != nil {
 		return err
 	}

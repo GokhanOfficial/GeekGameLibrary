@@ -18,6 +18,7 @@ import (
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/imgproxy"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/itad"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/library"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/safe"
 )
 
 const (
@@ -110,7 +111,7 @@ func (s *Service) Run(ctx context.Context) {
 	ticker := time.NewTicker(refreshInterval)
 	defer ticker.Stop()
 	for {
-		if err := s.refresh(ctx); err != nil && ctx.Err() == nil {
+		if err := safe.Call(func() error { return s.refresh(ctx) }); err != nil && ctx.Err() == nil {
 			s.log.WarnContext(ctx, "giveaways: refresh failed", "err", err)
 		}
 		select {
@@ -132,7 +133,14 @@ func (s *Service) refresh(ctx context.Context) error {
 			continue
 		}
 		work, cancel := context.WithTimeout(ctx, refreshTimeout)
-		code, failed := s.refreshSource(work, s.sources[name])
+		var code string
+		var failed bool
+		if err := safe.Call(func() error {
+			code, failed = s.refreshSource(work, s.sources[name])
+			return nil
+		}); err != nil {
+			code, failed = "fetch", true
+		}
 		cancel()
 		if code == "" {
 			continue

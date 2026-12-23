@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Free-to-keep giveaways from Epic Games Store, Amazon Luna (Prime), and optional IsThereAnyDeal, with hourly refreshes and personal or group ownership. Choose sources with `GGL_GIVEAWAY_SOURCES`.
 - Game details include IGDB completion estimates and submission counts when available.
 - Epic Games Store library sync now includes total playtime for each game when available.
+- `ggl backup` copies the database while the server runs. The server also copies it to `/data/backups` before it applies migrations, and does not migrate when that fails.
 
 ### Changed
 
@@ -34,6 +35,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- A panic while syncing, matching, refreshing giveaways or checking a session no longer ends the server. A sync that panics is recorded as failed, keeps the library, and keeps the rotated Epic and GOG sign-in.
+- Asking for a manual sync while one is already running no longer uses up the 5-minute cooldown.
+- Stopping the server no longer waits for store matching to finish; it resumes after the restart.
+- The open library shows new games shortly after a sync finishes, also a scheduled one, without a reload.
 - Epic Games Store giveaways now include revealed holiday mystery-game offers reported with a zero original price and skip `holidaysale-mysterygame*` placeholder slugs when building claim URLs.
 - SteamGridDB batch banner requests now accept `207 Multi-Status` responses so partial misses do not fail the entire batch.
 

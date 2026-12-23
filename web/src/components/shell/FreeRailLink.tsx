@@ -1,13 +1,12 @@
 import { Link, useRouterState } from '@tanstack/react-router'
 import { Gift } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { useDefaultGiveawayScope, useGiveaways, useRefreshGiveawaysAfterSync } from '@/api/giveaways'
+import { useDefaultGiveawayScope, useGiveaways } from '@/api/giveaways'
 
 /** Rail entry for free games, badged with how many I do not own yet. */
 export function FreeRailLink() {
   const { t } = useTranslation()
   const query = useGiveaways(useDefaultGiveawayScope())
-  useRefreshGiveawaysAfterSync()
   const onPage = useRouterState({ select: (s) => s.location.pathname === '/free' })
   const count = query.data?.configured && !query.isError ? query.data.unownedCount : 0
 

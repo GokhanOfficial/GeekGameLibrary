@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/safe"
 )
 
 // DefaultTick is how often the scheduler looks for due accounts.
@@ -57,7 +58,10 @@ func (s *Service) Run(ctx context.Context, tick time.Duration) {
 	t := time.NewTicker(tick)
 	defer t.Stop()
 	for {
-		if _, err := s.RunDue(ctx); err != nil && ctx.Err() == nil {
+		if err := safe.Call(func() error {
+			_, err := s.RunDue(ctx)
+			return err
+		}); err != nil && ctx.Err() == nil {
 			s.log.ErrorContext(ctx, "sync: scheduler tick failed", "err", err)
 		}
 		select {

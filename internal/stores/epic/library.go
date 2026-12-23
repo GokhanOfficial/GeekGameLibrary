@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/safe"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/stores"
 )
 
@@ -85,7 +86,7 @@ func (o owned) key() string { return o.namespace + ":" + o.catalogItemID }
 //
 // Epic issues a new refresh token on every refresh, so when the credentials
 // were refreshed the result carries them even if a later step fails.
-func (c *Connector) FetchLibrary(ctx context.Context, _ stores.AccountRef, blob []byte) (stores.LibraryResult, error) {
+func (c *Connector) FetchLibrary(ctx context.Context, _ stores.AccountRef, blob []byte) (out stores.LibraryResult, err error) {
 	cr, err := parseCredentials(blob)
 	if err != nil {
 		return stores.LibraryResult{}, err
@@ -116,6 +117,12 @@ func (c *Connector) FetchLibrary(ctx context.Context, _ stores.AccountRef, blob 
 		res, _ := withCreds(stores.LibraryResult{})
 		return res, err
 	}
+	// Losing the rotated credentials to a panic would disconnect the account.
+	defer func() {
+		if v := recover(); v != nil {
+			out, err = fail(safe.Panicked(v))
+		}
+	}()
 
 	if cr.AccessToken == "" || !c.now().Add(refreshWindow).Before(cr.AccessExpiresAt) {
 		if err := rotate(); err != nil {
@@ -258,7 +265,11 @@ func (c *Connector) fetchCatalog(ctx context.Context, accessToken string, entrie
 		go func() {
 			defer wg.Done()
 			for j := range ch {
-				got, err := c.catalogBatch(ctx, accessToken, j)
+				var got map[string]catalogItem
+				err := safe.Call(func() (err error) {
+					got, err = c.catalogBatch(ctx, accessToken, j)
+					return err
+				})
 				mu.Lock()
 				if err != nil {
 					if firstErr == nil {

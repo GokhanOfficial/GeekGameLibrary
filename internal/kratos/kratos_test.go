@@ -231,3 +231,16 @@ func TestInvalidateBeatsAnAnswerInFlight(t *testing.T) {
 	}
 	v.Invalidate("") // no-op
 }
+
+type panicTransport struct{}
+
+func (panicTransport) RoundTrip(*http.Request) (*http.Response, error) { panic("transport bug") }
+
+// The shared whoami runs outside the request goroutine, where net/http cannot
+// recover a panic.
+func TestWhoamiPanicIsAnError(t *testing.T) {
+	v := kratos.NewValidator(kratos.NewClient("http://kratos.example.com", &http.Client{Transport: panicTransport{}}), 0, nil)
+	if _, err := v.Session(t.Context(), "cookie"); err == nil || errors.Is(err, kratos.ErrNoSession) {
+		t.Fatalf("err = %v, want a failure that is not \"signed out\"", err)
+	}
+}

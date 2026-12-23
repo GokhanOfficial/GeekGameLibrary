@@ -59,6 +59,45 @@ func openPath(ctx context.Context, path string) (*sql.DB, error) {
 	return conn, nil
 }
 
+// Upgrade is Migrate for a real data directory: when an existing database has
+// pending migrations, it is copied to the backup directory first. snapshot is
+// the path of that copy, or empty when none was needed. A failed copy stops the
+// upgrade, because migrations can drop data.
+func Upgrade(ctx context.Context, conn *sql.DB, dataDir string) (applied int, snapshot string, err error) {
+	provider, err := goose.NewProvider(goose.DialectSQLite3, conn, migrations.FS)
+	if err != nil {
+		return 0, "", fmt.Errorf("init migrations: %w", err)
+	}
+	version, err := provider.GetDBVersion(ctx)
+	if err != nil {
+		return 0, "", fmt.Errorf("read schema version: %w", err)
+	}
+	pending, err := provider.HasPending(ctx)
+	if err != nil {
+		return 0, "", fmt.Errorf("list pending migrations: %w", err)
+	}
+	if !pending {
+		return 0, "", nil
+	}
+	dir := BackupDir(dataDir)
+	if version > 0 { // 0 is a new database
+		// One file per schema version, so a migration that fails on every
+		// restart cannot fill the disk.
+		snapshot = filepath.Join(dir, fmt.Sprintf("%s%d.db", preMigrationPrefix, version))
+		if err := Snapshot(ctx, conn, snapshot); err != nil {
+			return 0, "", fmt.Errorf("back up before migrating from schema version %d: %w", version, err)
+		}
+	}
+	applied, err = Migrate(ctx, conn)
+	if err != nil {
+		return applied, snapshot, err
+	}
+	if err := prune(dir, preMigrationName, preMigrationKeep); err != nil {
+		return applied, snapshot, fmt.Errorf("remove old backups: %w", err)
+	}
+	return applied, snapshot, nil
+}
+
 // Migrate applies all pending embedded goose migrations and returns how many
 // were applied.
 func Migrate(ctx context.Context, conn *sql.DB) (int, error) {

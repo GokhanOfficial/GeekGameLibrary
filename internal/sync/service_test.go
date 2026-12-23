@@ -593,6 +593,37 @@ func TestOneRunPerAccountAndManualCooldown(t *testing.T) {
 	}
 }
 
+// The run in progress may have read the library before the user's purchase, so
+// asking during it must leave the next manual sync available.
+func TestManualSyncDuringARunKeepsTheCooldown(t *testing.T) {
+	e := newEnv(t)
+	e.conn.set(stores.LibraryResult{Items: items(1)}, nil)
+	gate := make(chan struct{})
+	e.conn.gate = gate
+	if !e.svc.Enqueue(e.acct) {
+		t.Fatal("run was refused")
+	}
+	ctx := t.Context()
+	if err := e.svc.RequestManual(ctx, e.user, e.acct); err != nil {
+		t.Fatalf("manual sync during a run: %v", err)
+	}
+	if err := e.svc.RequestManual(ctx, 999, e.acct); !errors.Is(err, ErrNotFound) {
+		t.Errorf("foreign user: %v, want ErrNotFound", err)
+	}
+	close(gate)
+	e.svc.Wait()
+	if a := e.account(t); a.ManualSyncAfter.Valid {
+		t.Errorf("cooldown started without a new run: %+v", a.ManualSyncAfter)
+	}
+	if err := e.svc.RequestManual(ctx, e.user, e.acct); err != nil {
+		t.Fatalf("manual sync after the run: %v", err)
+	}
+	e.svc.Wait()
+	if e.conn.calls != 2 {
+		t.Errorf("connector called %d times, want 2", e.conn.calls)
+	}
+}
+
 func TestSchedulerRunsOnlyDueAccounts(t *testing.T) {
 	e := newEnv(t)
 	e.conn.set(stores.LibraryResult{Items: items(1)}, nil)

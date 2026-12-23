@@ -61,7 +61,7 @@ This runs two containers: the app, and a small [Ory Kratos](https://www.ory.sh/k
 
 6. Open `https://games.example.com` and sign in.
 
-Published image tags on GHCR follow `.github/workflows/publish.yml`: `latest` and `edge` (from `main`), semver for releases, and commit SHA. Pin one in `docker-compose.yml` if you want to choose when to upgrade.
+Published image tags on GHCR follow `.github/workflows/publish.yml`: `latest` and `edge` (from `main`), semver for releases, and commit SHA. An image is published only after all CI jobs passed for the same commit. Pin one in `docker-compose.yml` if you want to choose when to upgrade.
 
 > **Never publish port `4434`.** The Kratos admin API has no authentication. It listens on `127.0.0.1` inside the Kratos container only, and `docker-compose.yml` publishes no Kratos port at all.
 
@@ -324,36 +324,47 @@ Using `X-Forwarded-For $remote_addr` overwrites any client-spoofed header when n
 
 The app's state lives in `/data/ggl.db` (volume `ggl-data`), and the accounts of the bundled Kratos in `/var/lib/sqlite/db.sqlite` (volume `kratos-data`). Back up both: users are tied to their Kratos identity ids. GeekGameLibrary opens SQLite in **WAL mode** (`journal_mode=WAL`), which creates sibling `ggl.db-wal` and `ggl.db-shm` files while running.
 
-**Do not copy `ggl.db` directly while the container is running** — doing so without the matching WAL state can produce a corrupt backup. Use one of these two safe methods:
+**Do not copy `ggl.db` directly while the container is running.** Without the matching WAL state the copy can be corrupt. Use `ggl backup`, which takes a consistent, checked copy while the server keeps running:
 
-### Option 1: Cold backup (simplest)
+```sh
+docker compose exec ggl /ggl backup --keep 14
+# prints the path, for example /data/backups/ggl-20260101T030000Z.db
+docker compose cp ggl:/data/backups/ggl-20260101T030000Z.db ./backups/
+```
 
-Stop the container briefly so SQLite checkpoints the WAL, copy `/data`, and start it again:
+`--dir <directory>` writes somewhere else, for example to a second mounted volume that uid `65532` can write to. `--keep <count>` deletes all but the newest copies made by this command in that directory; without it they are all kept. Run the command from cron (with `docker compose exec -T`) for regular backups.
+
+> `/data/backups` is on the same volume as the database. It helps against a bad upgrade or a mistake, not against losing the volume: copy backups to another machine too.
+
+### Backups before migrations
+
+When a new version has database migrations, the server first copies the database to `/data/backups/pre-migration-v<schema version>.db` and logs the path. If that copy fails (for example because the disk is full), it does not migrate and does not start. The copies of the last three migrated versions are kept.
+
+### What backups contain
+
+Backups hold everything the database held at that moment, including the encrypted credentials of store accounts and users deleted since, and, before the move to Ory Kratos, old password hashes. They are readable by the server's user only. Delete old copies when that matters to you.
+
+### Restoring
 
 ```sh
 docker compose stop ggl
-# Copy /data from your bind mount or named volume, for example:
-docker run --rm -v ggl-data:/data:ro -v "$PWD/backups":/backup alpine \
-  sh -c 'umask 077 && cp /data/ggl.db "/backup/ggl-$(date -u +%Y%m%dT%H%M%SZ).db"'
+# Remove the WAL files too: they belong to the database being replaced.
+docker run --rm --user 65532:65532 -v <project>_ggl-data:/data alpine sh -c \
+  'rm -f /data/ggl.db-wal /data/ggl.db-shm && cp /data/backups/pre-migration-v11.db /data/ggl.db && chmod 600 /data/ggl.db'
 docker compose start ggl
 ```
 
-### Option 2: Online backup with `sqlite3 .backup`
+`docker volume ls` shows the full volume name. To go back to an older version, set its image tag before starting: a newer one migrates the restored database again.
 
-If `/data` is a host bind mount (or accessible from a host with `sqlite3` installed), take a consistent hot snapshot without stopping the server:
+### The Kratos database
 
-```sh
-umask 077
-sqlite3 /path/to/ggl-data/ggl.db ".backup '/path/to/backups/ggl-$(date -u +%Y%m%dT%H%M%SZ).db'"
-```
-
-The Kratos database is backed up the same way. For a cold backup, stop `kratos` too and copy the `kratos-data` volume.
+Stop `kratos` and copy `db.sqlite` from the `kratos-data` volume, or use `sqlite3 .backup` on it.
 
 Always store a separate encrypted backup of `GGL_MASTER_KEY` — a database backup alone cannot decrypt stored store tokens without the key.
 
 ## Upgrading
 
-1. Back up `/data/ggl.db` (see [Data volume and backups](#data-volume-and-backups)).
+1. Run `docker compose exec ggl /ggl backup` and copy the file off the host (see [Data volume and backups](#data-volume-and-backups)). The server also makes its own copy before it migrates.
 2. Update the files and, if pinned, the image tag, then pull and recreate the containers. Coming from 0.1, read [Moving to Ory Kratos](#moving-to-ory-kratos) first.
 
    ```sh

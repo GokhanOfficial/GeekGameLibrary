@@ -36,7 +36,7 @@ func linkUser(args []string, getenv func(string) string, stdout, stderr io.Write
 		return 1
 	}
 	defer conn.Close()
-	if _, err := db.Migrate(ctx, conn); err != nil {
+	if _, _, err := db.Upgrade(ctx, conn, cfg.DataDir); err != nil {
 		fmt.Fprintf(stderr, "ggl link-user: %v\n", err)
 		return 1
 	}

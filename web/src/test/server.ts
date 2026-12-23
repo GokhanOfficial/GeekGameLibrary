@@ -2,7 +2,7 @@ import { vi } from 'vitest'
 import type { KratosFlow, KratosMessage, KratosNode } from '@/api/kratos'
 
 export type Call = { method: string; path: string; body: Record<string, unknown> | null; init: RequestInit }
-type Answer = { status?: number; json?: unknown }
+type Answer = { status?: number; json?: unknown; headers?: Record<string, string> }
 type Handler = Answer | ((call: Call) => Answer | Promise<Answer>)
 
 /**
@@ -23,8 +23,8 @@ export function stubServer(routes: Record<string, Handler | Handler[]>) {
     const n = used.get(key) ?? 0
     used.set(key, n + 1)
     const handler = list[Math.min(n, list.length - 1)]!
-    const { status = 200, json } = typeof handler === 'function' ? await handler(call) : handler
-    return new Response(json === undefined ? null : JSON.stringify(json), { status, headers: { 'Content-Type': 'application/json' } })
+    const { status = 200, json, headers = {} } = typeof handler === 'function' ? await handler(call) : handler
+    return new Response(json === undefined ? null : JSON.stringify(json), { status, headers: { 'Content-Type': 'application/json', ...headers } })
   })
   return {
     calls,

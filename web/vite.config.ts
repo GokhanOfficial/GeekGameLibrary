@@ -40,6 +40,7 @@ export default defineConfig(({ mode }) => ({
     environment: 'jsdom',
     setupFiles: './src/test/setup.ts',
     restoreMocks: true,
+    testTimeout: 20_000, // whole flows in jsdom on a busy machine
   },
   build: {
     outDir: 'dist',

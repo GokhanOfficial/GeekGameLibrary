@@ -1,9 +1,8 @@
 // Free games: GET /giveaways, shared by the rail badge, the library teaser and the /free page.
 import { queryOptions, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { useEffect, useRef } from 'react'
 import { defaultScope } from '@/lib/scope'
 import { get, post } from './client'
-import { keys, useAccounts, useLibraries, useMe } from './queries'
+import { keys, useLibraries, useMe } from './queries'
 import type { GiveawaysData } from './types'
 
 export const giveawaysQuery = (scope: string) =>
@@ -33,18 +32,6 @@ export function useDefaultGiveawayScope(): string | null {
 
 export function invalidateGiveaways(qc: QueryClient) {
   void qc.invalidateQueries({ queryKey: keys.giveaways })
-}
-
-/** Ownership changes once a store sync finishes, so refetch when an account reports a new one. */
-export function useRefreshGiveawaysAfterSync() {
-  const qc = useQueryClient()
-  const accounts = useAccounts().data
-  const stamp = accounts?.map((a) => `${a.id}:${a.lastSuccessAt}`).join()
-  const seen = useRef(stamp)
-  useEffect(() => {
-    if (seen.current !== undefined && stamp !== undefined && seen.current !== stamp) invalidateGiveaways(qc)
-    seen.current = stamp
-  }, [stamp, qc])
 }
 
 export function useRefreshAdminGiveaways() {
