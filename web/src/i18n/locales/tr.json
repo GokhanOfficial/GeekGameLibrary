@@ -1,8 +1,4 @@
 {
-  "app": {
-    "name": "GeekGameLibrary",
-    "tagline": "Oyun kütüphanelerin bir arada."
-  },
   "theme": {
     "label": "Tema",
     "light": "Açık",

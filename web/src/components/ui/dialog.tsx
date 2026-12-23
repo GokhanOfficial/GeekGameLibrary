@@ -7,8 +7,6 @@ import { useTranslation } from 'react-i18next'
 // the focus trap, Escape handling, scroll lock and aria wiring. Styles: styles/dialog.css.
 
 export const Dialog = DialogPrimitive.Root
-export const DialogTrigger = DialogPrimitive.Trigger
-export const DialogClose = DialogPrimitive.Close
 
 type ContentProps = {
   title: ReactNode

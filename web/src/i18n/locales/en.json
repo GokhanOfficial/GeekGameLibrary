@@ -1,8 +1,4 @@
 {
-  "app": {
-    "name": "GeekGameLibrary",
-    "tagline": "Your game libraries, together."
-  },
   "theme": {
     "label": "Theme",
     "light": "Light",
