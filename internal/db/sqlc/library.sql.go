@@ -11,60 +11,6 @@ import (
 	"strings"
 )
 
-const libGameCounts = `-- name: LibGameCounts :many
-WITH visible AS (
-SELECT DISTINCT gm.group_id, a.user_id, p.game_id
-FROM group_members me
-JOIN group_members gm ON gm.group_id = me.group_id
-JOIN users u ON u.id = gm.user_id AND u.disabled_at IS NULL
-JOIN store_accounts a ON a.user_id = gm.user_id
-JOIN ownerships o ON o.account_id = a.id AND o.missing_since IS NULL
-JOIN store_products p ON p.id = o.product_id AND p.game_id IS NOT NULL
-LEFT JOIN hidden_games h ON h.user_id = gm.user_id AND h.game_id = p.game_id
-WHERE me.user_id = ? AND h.user_id IS NULL
-)
-SELECT group_id, user_id, COUNT(*) AS games, CAST(0 AS INTEGER) AS is_group
-FROM visible GROUP BY group_id, user_id
-UNION ALL
-SELECT group_id, 0, COUNT(DISTINCT game_id), 1 FROM visible GROUP BY group_id
-`
-
-type LibGameCountsRow struct {
-	GroupID int64
-	UserID  int64
-	Games   int64
-	IsGroup int64
-}
-
-// Share the visible rows across member and group counts.
-func (q *Queries) LibGameCounts(ctx context.Context, userID int64) ([]LibGameCountsRow, error) {
-	rows, err := q.db.QueryContext(ctx, libGameCounts, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []LibGameCountsRow
-	for rows.Next() {
-		var i LibGameCountsRow
-		if err := rows.Scan(
-			&i.GroupID,
-			&i.UserID,
-			&i.Games,
-			&i.IsGroup,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const libGameIndex = `-- name: LibGameIndex :many
 SELECT id, sort_title,
        CAST(CASE WHEN ?1 != '' THEN title ELSE '' END AS TEXT) AS title,
@@ -661,21 +607,6 @@ func (q *Queries) LibPersonalEntries(ctx context.Context, arg LibPersonalEntries
 		return nil, err
 	}
 	return items, nil
-}
-
-const libPersonalGameCount = `-- name: LibPersonalGameCount :one
-SELECT COUNT(DISTINCT p.game_id)
-FROM store_accounts a
-JOIN ownerships o ON o.account_id = a.id AND o.missing_since IS NULL
-JOIN store_products p ON p.id = o.product_id AND p.game_id IS NOT NULL
-WHERE a.user_id = ?
-`
-
-func (q *Queries) LibPersonalGameCount(ctx context.Context, userID int64) (int64, error) {
-	row := q.db.QueryRowContext(ctx, libPersonalGameCount, userID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
 }
 
 const libPersonalOwnershipByGames = `-- name: LibPersonalOwnershipByGames :many

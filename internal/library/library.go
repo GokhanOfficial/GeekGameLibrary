@@ -101,6 +101,16 @@ type Summary struct {
 	GameCount int64    `json:"gameCount"`
 }
 
+// Entry is a library in the switcher. It has no game counts: they would mean
+// reading every ownership in every group, and a Page has them.
+type Entry struct {
+	Scope   string         `json:"scope"`
+	Kind    string         `json:"kind"`
+	GroupID *int64         `json:"groupId"`
+	Name    string         `json:"name"`
+	Members []VisibleOwner `json:"members"`
+}
+
 type CardOwner struct {
 	UserID int64    `json:"userId"`
 	Stores []string `json:"stores"`
@@ -711,19 +721,12 @@ func consecutiveUsers(a addition, postRows, gameRows []addition) []int64 {
 
 // List returns the library switcher: the personal library first, then the
 // caller's groups in join order.
-func (s *Service) List(ctx context.Context, userID int64) ([]Summary, error) {
+func (s *Service) List(ctx context.Context, userID int64) ([]Entry, error) {
 	me, err := s.q.LibUserBrief(ctx, userID)
 	if err != nil {
 		return nil, fmt.Errorf("library: user: %w", err)
 	}
-	personal, err := s.q.LibPersonalGameCount(ctx, userID)
-	if err != nil {
-		return nil, fmt.Errorf("library: count: %w", err)
-	}
-	out := []Summary{{
-		Scope: "me", Kind: "personal", Members: []Member{{UserID: me.ID, DisplayName: me.DisplayName, AvatarHue: me.AvatarHue, GameCount: personal}},
-		GameCount: personal,
-	}}
+	out := []Entry{{Scope: "me", Kind: "personal", Members: []VisibleOwner{{UserID: me.ID, DisplayName: me.DisplayName, AvatarHue: me.AvatarHue}}}}
 
 	groups, err := s.q.LibMyGroups(ctx, userID)
 	if err != nil {
@@ -736,33 +739,17 @@ func (s *Service) List(ctx context.Context, userID int64) ([]Summary, error) {
 	if err != nil {
 		return nil, fmt.Errorf("library: members: %w", err)
 	}
-	counts, err := s.q.LibGameCounts(ctx, userID)
-	if err != nil {
-		return nil, fmt.Errorf("library: counts: %w", err)
-	}
-	type key struct{ group, user int64 }
-	mc := make(map[key]int64, len(counts))
-	gc := make(map[int64]int64, len(groups))
-	for _, c := range counts {
-		if c.IsGroup != 0 {
-			gc[c.GroupID] = c.Games
-		} else {
-			mc[key{c.GroupID, c.UserID}] = c.Games
-		}
-	}
-	byGroup := map[int64][]Member{}
+	byGroup := make(map[int64][]VisibleOwner, len(groups))
 	for _, m := range members {
-		byGroup[m.GroupID] = append(byGroup[m.GroupID], Member{
-			UserID: m.UserID, DisplayName: m.DisplayName, AvatarHue: m.AvatarHue, GameCount: mc[key{m.GroupID, m.UserID}],
-		})
+		byGroup[m.GroupID] = append(byGroup[m.GroupID], VisibleOwner{UserID: m.UserID, DisplayName: m.DisplayName, AvatarHue: m.AvatarHue})
 	}
 	for _, g := range groups {
 		id := g.ID
 		ms := byGroup[id]
 		if ms == nil {
-			ms = []Member{}
+			ms = []VisibleOwner{}
 		}
-		out = append(out, Summary{Scope: Scope{Group: true, GroupID: id}.String(), Kind: "group", GroupID: &id, Name: g.Name, Members: ms, GameCount: gc[id]})
+		out = append(out, Entry{Scope: Scope{Group: true, GroupID: id}.String(), Kind: "group", GroupID: &id, Name: g.Name, Members: ms})
 	}
 	return out, nil
 }
