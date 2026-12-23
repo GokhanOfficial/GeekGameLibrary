@@ -1,7 +1,8 @@
 // Store account actions: link flows, sync, unlink, Steam API key.
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { useEffect, useRef } from 'react'
 import { ApiError, del, post, put } from './client'
-import { keys } from './queries'
+import { keys, useAccounts } from './queries'
 import type { LinkCompleteBody, LinkStart, Store, StoreAccount } from './types'
 
 /** Account changes alter library contents, so every library view is refetched. */
@@ -11,6 +12,30 @@ export function invalidateLibraries(qc: QueryClient) {
   void qc.invalidateQueries({ queryKey: ['recent'] })
   void qc.invalidateQueries({ queryKey: ['game'] })
   void qc.invalidateQueries({ queryKey: keys.giveaways })
+}
+
+/**
+ * Refetches the libraries when an account finishes a sync, however it started.
+ * An account counts as finished only once it is idle: new games get their
+ * place in the library after `lastSuccessAt` is set.
+ */
+export function useRefreshAfterSync() {
+  const qc = useQueryClient()
+  const accounts = useAccounts().data
+  const seen = useRef<Map<number, string | null> | null>(null)
+  useEffect(() => {
+    if (!accounts) return
+    const before = seen.current
+    const now = new Map(before)
+    let finished = false
+    for (const a of accounts) {
+      if (a.syncing) continue
+      if (before && before.get(a.id) !== a.lastSuccessAt) finished = true
+      now.set(a.id, a.lastSuccessAt)
+    }
+    seen.current = now
+    if (finished) invalidateLibraries(qc)
+  }, [accounts, qc])
 }
 
 /** Begins a link flow. Nothing is stored client-side; the flow id comes back to `useCompleteLink`. */

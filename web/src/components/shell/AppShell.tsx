@@ -1,4 +1,5 @@
 import { Outlet, useParams } from '@tanstack/react-router'
+import { useRefreshAfterSync } from '@/api/accounts'
 import { useLibraries, useMe } from '@/api/queries'
 import { ToastProvider } from '@/components/ui/toast'
 import { cssVars } from '@/lib/members'
@@ -27,6 +28,7 @@ type ShellProps = {
 
 function Shell({ user, libraries, scope }: ShellProps) {
   useApplyUserPreferences(user)
+  useRefreshAfterSync()
   return (
     <div className="app" style={cssVars({ '--me-h': user.avatarHue })}>
       <Rail user={user} libraries={libraries} activeScope={scope} />
