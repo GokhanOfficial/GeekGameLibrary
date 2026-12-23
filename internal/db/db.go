@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/pressly/goose/v3"
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
@@ -51,7 +52,11 @@ func openPath(ctx context.Context, path string) (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
-	conn.SetMaxIdleConns(8)
+	// Every connection keeps its own page cache. A burst may use several, but
+	// afterwards they are closed so an idle server gives the memory back.
+	conn.SetMaxOpenConns(8)
+	conn.SetMaxIdleConns(2)
+	conn.SetConnMaxIdleTime(time.Minute)
 	if err := conn.PingContext(ctx); err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("open database: %w", err)
