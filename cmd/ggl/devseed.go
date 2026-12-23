@@ -35,7 +35,7 @@ func devSeed(getenv func(string) string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer conn.Close()
-	if _, err := db.Migrate(ctx, conn); err != nil {
+	if _, _, err := db.Upgrade(ctx, conn, cfg.DataDir); err != nil {
 		fmt.Fprintf(stderr, "ggl dev-seed: %v\n", err)
 		return 1
 	}
