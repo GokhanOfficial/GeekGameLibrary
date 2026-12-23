@@ -101,13 +101,21 @@ func TestBannerOutageStopsEarlyAndResumes(t *testing.T) {
 func TestSteamBannerFailureFallsBackToTitles(t *testing.T) {
 	h, sg := bannerHarness(t, 0)
 	h.steam("400", "Portal")
+	h.steam("500", "Known by id only")
 	sg.byTitle["Portal"] = "https://cdn2.steamgriddb.com/grid/portal.png"
+	sg.bySteam = map[string]string{"500": "https://cdn2.steamgriddb.com/grid/500.png"}
 	sg.badSteam = true
 	if _, err := h.svc.MatchUnmatched(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := h.svc.RefreshBanners(t.Context()); n != 1 || err != nil {
 		t.Fatalf("RefreshBanners = %d, %v; want 1, nil", n, err)
+	}
+	// The other game was not answered, so it is asked for again soon.
+	sg.badSteam = false
+	h.now = h.now.Add(bannerRetry + time.Minute)
+	if n, err := h.svc.RefreshBanners(t.Context()); n != 1 || err != nil {
+		t.Fatalf("after the wait: %d, %v; want 1, nil", n, err)
 	}
 }
 

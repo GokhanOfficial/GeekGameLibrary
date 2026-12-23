@@ -181,10 +181,10 @@ func (s *Service) lookupBanners(ctx context.Context, rows []sqlc.MatchListGamesN
 		}
 	}
 	bySteam := map[string]string{}
+	var steamErr error
 	if len(steamIDs) > 0 {
-		var err error
-		if bySteam, err = s.sgdb.BannersBySteamIDs(ctx, steamIDs); err != nil && ctx.Err() == nil {
-			s.log.WarnContext(ctx, "matching: banner lookup by Steam id failed, trying titles", "err", err)
+		if bySteam, steamErr = s.sgdb.BannersBySteamIDs(ctx, steamIDs); steamErr != nil && ctx.Err() == nil {
+			s.log.WarnContext(ctx, "matching: banner lookup by Steam id failed, trying titles", "err", steamErr)
 		}
 	}
 	found := make(map[int64]bannerResult, len(rows))
@@ -198,7 +198,9 @@ func (s *Service) lookupBanners(ctx context.Context, rows []sqlc.MatchListGamesN
 		if ctx.Err() != nil {
 			return found, ctx.Err()
 		}
-		found[r.ID] = bannerResult{url: u, failed: err != nil}
+		// No match by title settles nothing while the Steam id is unanswered.
+		unanswered := steamErr != nil && r.SteamAppID != "" && u == ""
+		found[r.ID] = bannerResult{url: u, failed: err != nil || unanswered}
 		if err == nil {
 			inARow = 0
 			continue
