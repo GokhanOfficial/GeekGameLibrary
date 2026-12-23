@@ -45,7 +45,7 @@ func (a *giveawayAPI) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		internalError(w, r, a.log, err)
+		failRequest(a.log, w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, out)

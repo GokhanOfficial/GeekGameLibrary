@@ -11,10 +11,7 @@ package accounts
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +21,7 @@ import (
 	"time"
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/crypto"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/db"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/stores"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/stores/steam"
@@ -109,26 +107,6 @@ type View struct {
 	HasOwnAPIKey          bool
 }
 
-func hashToken(token string) []byte {
-	h := sha256.Sum256([]byte(token))
-	return h[:]
-}
-
-func newToken() (string, error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(b), nil
-}
-
-// validToken reports whether s has the shape of a flow token, so malformed
-// input never reaches a query or a URL.
-func validToken(s string) bool {
-	b, err := base64.RawURLEncoding.DecodeString(s)
-	return err == nil && len(b) == 32
-}
-
 func (s *Service) pendingAAD(id int64) []byte { return crypto.AAD("pending_auth", id) }
 
 // Begin starts a link flow for the user. A user has at most one open flow per
@@ -138,18 +116,18 @@ func (s *Service) Begin(ctx context.Context, userID int64, store stores.Store) (
 	if !ok {
 		return LinkStart{}, ErrStoreUnavailable
 	}
-	token, err := newToken()
+	token, err := crypto.NewToken()
 	if err != nil {
 		return LinkStart{}, fmt.Errorf("accounts: flow token: %w", err)
 	}
 	var start stores.LinkStart
-	err = s.inTx(ctx, func(q *sqlc.Queries) error {
+	err = db.InTx(ctx, s.db, func(q *sqlc.Queries) error {
 		if err := q.PendingDeleteForUserStore(ctx, sqlc.PendingDeleteForUserStoreParams{UserID: userID, Store: string(store)}); err != nil {
 			return err
 		}
 		now := s.now()
 		id, err := q.PendingInsert(ctx, sqlc.PendingInsertParams{
-			TokenHash: hashToken(token), UserID: userID, Store: string(store),
+			TokenHash: crypto.HashToken(token), UserID: userID, Store: string(store),
 			ExpiresAt: now.Add(FlowTTL).Unix(), CreatedAt: now.Unix(),
 		})
 		if err != nil {
@@ -180,7 +158,7 @@ func (s *Service) Begin(ctx context.Context, userID int64, store stores.Store) (
 
 // lookupFlow returns the user's pending flow for the store.
 func (s *Service) lookupFlow(ctx context.Context, q *sqlc.Queries, userID int64, store stores.Store, token string, claim bool) (sqlc.PendingAuth, []byte, error) {
-	if !validToken(token) {
+	if !crypto.ValidToken(token) {
 		return sqlc.PendingAuth{}, nil, ErrFlowExpired
 	}
 	var (
@@ -188,9 +166,9 @@ func (s *Service) lookupFlow(ctx context.Context, q *sqlc.Queries, userID int64,
 		err error
 	)
 	if claim {
-		row, err = q.PendingClaimByHash(ctx, hashToken(token))
+		row, err = q.PendingClaimByHash(ctx, crypto.HashToken(token))
 	} else {
-		row, err = q.PendingGetByHash(ctx, hashToken(token))
+		row, err = q.PendingGetByHash(ctx, crypto.HashToken(token))
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return sqlc.PendingAuth{}, nil, ErrFlowExpired
@@ -273,7 +251,7 @@ func (s *Service) finishLink(ctx context.Context, userID int64, store stores.Sto
 	}
 
 	var accountID int64
-	err := s.inTx(ctx, func(q *sqlc.Queries) error {
+	err := db.InTx(ctx, s.db, func(q *sqlc.Queries) error {
 		now := s.now()
 		existing, err := q.AcctGetByExternal(ctx, sqlc.AcctGetByExternalParams{Store: string(store), ExternalID: ext})
 		switch {
@@ -298,7 +276,7 @@ func (s *Service) finishLink(ctx context.Context, userID int64, store stores.Sto
 				NextSyncAt: now.Unix(), CreatedAt: now.Unix(),
 			})
 			if err != nil {
-				if isUniqueViolation(err) {
+				if db.IsUnique(err) {
 					return ErrLinkedElsewhere
 				}
 				return err
@@ -330,22 +308,6 @@ func (s *Service) finishLink(ctx context.Context, userID int64, store stores.Sto
 	}
 	s.sync.Enqueue(accountID)
 	return s.view(ctx, userID, accountID)
-}
-
-func isUniqueViolation(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
-}
-
-func (s *Service) inTx(ctx context.Context, fn func(q *sqlc.Queries) error) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := fn(sqlc.New(tx)); err != nil {
-		return err
-	}
-	return tx.Commit()
 }
 
 // List returns the user's accounts.
@@ -433,7 +395,7 @@ func (s *Service) Delete(ctx context.Context, userID, id int64) error {
 			s.unlink(ctx, u, acct)
 		}
 	}
-	return s.inTx(ctx, func(q *sqlc.Queries) error {
+	return db.InTx(ctx, s.db, func(q *sqlc.Queries) error {
 		if _, err := q.AcctDelete(ctx, sqlc.AcctDeleteParams{ID: id, UserID: userID}); err != nil {
 			return err
 		}

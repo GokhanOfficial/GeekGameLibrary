@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/db"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
 )
 
@@ -109,7 +110,7 @@ func (s *Service) UpdateProfile(ctx context.Context, userID int64, up ProfileUpd
 	if up.AvatarHue != nil && (*up.AvatarHue < 0 || *up.AvatarHue > 359) {
 		return sqlc.User{}, &ValidationError{"avatarHue", "avatar_hue_invalid", "Avatar hue must be between 0 and 359."}
 	}
-	err := s.inTx(ctx, func(q *sqlc.Queries) error {
+	err := db.InTx(ctx, s.db, func(q *sqlc.Queries) error {
 		u, err := q.GetUserByID(ctx, userID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
@@ -172,22 +173,6 @@ func setDefaultGroup(ctx context.Context, q *sqlc.Queries, userID int64, groupID
 	}
 	if err := q.SetUserDefaultGroup(ctx, sqlc.SetUserDefaultGroupParams{DefaultGroupID: v, ID: userID}); err != nil {
 		return fmt.Errorf("auth: set default group: %w", err)
-	}
-	return nil
-}
-
-// inTx runs fn in a write transaction (the driver begins IMMEDIATE).
-func (s *Service) inTx(ctx context.Context, fn func(q *sqlc.Queries) error) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("auth: begin: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := fn(s.q.WithTx(tx)); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("auth: commit: %w", err)
 	}
 	return nil
 }

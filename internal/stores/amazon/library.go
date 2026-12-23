@@ -74,7 +74,7 @@ func (c *Connector) FetchLibrary(ctx context.Context, _ stores.AccountRef, blob 
 		}
 		b, err := refreshed.marshal()
 		if err != nil {
-			return res, upstreamf("fetch Amazon library", "cannot encode credentials")
+			return res, stores.Upstreamf("fetch Amazon library", "cannot encode credentials")
 		}
 		res.Credentials = b
 		return res, nil
@@ -147,7 +147,7 @@ func (c *Connector) listEntitlements(ctx context.Context, cr credentials) ([]ent
 		var p entitlementsPage
 		err := c.postJSON(ctx, op, c.gamingBase+entitlementsPath, headers, body, maxLargeBody, &p)
 		if errors.Is(err, errRejected) {
-			return nil, upstreamf(op, "request rejected")
+			return nil, stores.Upstreamf(op, "request rejected")
 		}
 		if err != nil {
 			return nil, err
@@ -157,12 +157,12 @@ func (c *Connector) listEntitlements(ctx context.Context, cr credentials) ([]ent
 			return out, nil
 		}
 		if seenTokens[p.NextToken] {
-			return nil, upstreamf(op, "pagination loop")
+			return nil, stores.Upstreamf(op, "pagination loop")
 		}
 		seenTokens[p.NextToken] = true
 		next = p.NextToken
 	}
-	return nil, upstreamf(op, "too many pages")
+	return nil, stores.Upstreamf(op, "too many pages")
 }
 
 // buildItem maps an entitlement to an OwnedItem. Artwork follows Heroic:
@@ -174,9 +174,9 @@ func buildItem(id string, e entitlement) stores.OwnedItem {
 	if title == "" {
 		title = "Amazon " + id
 	}
-	hero := normalizeImageURL(p.ProductDetail.Details.BackgroundURL2)
+	hero := stores.ImageURL(p.ProductDetail.Details.BackgroundURL2)
 	if hero == "" {
-		hero = normalizeImageURL(p.ProductDetail.Details.BackgroundURL1)
+		hero = stores.ImageURL(p.ProductDetail.Details.BackgroundURL1)
 	}
 	ids := map[string]string{"amazon_product": id}
 	if asin := strings.TrimSpace(p.ASIN); asin != "" {
@@ -185,28 +185,9 @@ func buildItem(id string, e entitlement) stores.OwnedItem {
 	return stores.OwnedItem{
 		ProductID:   id,
 		Title:       title,
-		CoverURL:    normalizeImageURL(p.ProductDetail.IconURL),
+		CoverURL:    stores.ImageURL(p.ProductDetail.IconURL),
 		HeroURL:     hero,
 		LaunchRef:   fmt.Sprintf(launchURLFormat, url.PathEscape(id)),
 		ExternalIDs: ids,
 	}
-}
-
-// normalizeImageURL turns protocol-relative and http URLs into https and
-// rejects anything that is not an absolute https URL.
-func normalizeImageURL(s string) string {
-	s = strings.TrimSpace(s)
-	switch {
-	case s == "":
-		return ""
-	case strings.HasPrefix(s, "//"):
-		s = "https:" + s
-	case strings.HasPrefix(s, "http://"):
-		s = "https://" + strings.TrimPrefix(s, "http://")
-	}
-	u, err := url.Parse(s)
-	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return ""
-	}
-	return s
 }

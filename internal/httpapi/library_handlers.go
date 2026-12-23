@@ -42,7 +42,7 @@ func (a *libraryAPI) fail(w http.ResponseWriter, r *http.Request, err error) {
 		notFound(w)
 		return
 	}
-	internalError(w, r, a.log, err)
+	failRequest(a.log, w, r, err)
 }
 
 func (a *libraryAPI) scope(w http.ResponseWriter, r *http.Request, raw string) (library.Scope, bool) {
@@ -202,7 +202,7 @@ func (a *libraryAPI) writeRevalidated(w http.ResponseWriter, r *http.Request, et
 
 	body, err := encode()
 	if err != nil {
-		internalError(w, r, a.log, err)
+		failRequest(a.log, w, r, err)
 		return
 	}
 
@@ -283,9 +283,8 @@ func (a *libraryAPI) recent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *libraryAPI) game(w http.ResponseWriter, r *http.Request) {
-	id, ok := parsePathID(r, "id")
+	id, ok := pathID(w, r, "id")
 	if !ok {
-		notFound(w)
 		return
 	}
 	raw := r.URL.Query().Get("scope")
@@ -309,9 +308,8 @@ func (a *libraryAPI) hide(w http.ResponseWriter, r *http.Request)   { a.setHidde
 func (a *libraryAPI) unhide(w http.ResponseWriter, r *http.Request) { a.setHidden(w, r, false) }
 
 func (a *libraryAPI) setHidden(w http.ResponseWriter, r *http.Request, hide bool) {
-	id, ok := parsePathID(r, "id")
+	id, ok := pathID(w, r, "id")
 	if !ok {
-		notFound(w)
 		return
 	}
 	p, _ := auth.PrincipalFrom(r.Context())

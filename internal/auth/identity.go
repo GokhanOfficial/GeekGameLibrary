@@ -15,6 +15,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/db"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/kratos"
 )
@@ -97,7 +98,7 @@ func (s *Service) adoptIdentity(ctx context.Context, id kratos.Identity) (sqlc.U
 		out    sqlc.User
 		linked string
 	)
-	err := s.inTx(ctx, func(q *sqlc.Queries) error {
+	err := db.InTx(ctx, s.db, func(q *sqlc.Queries) error {
 		var err error
 		if out, err = q.GetUserByKratosID(ctx, kratosID(id.ID)); err == nil || !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -202,7 +203,7 @@ func (s *Service) InsertIdentityUser(ctx context.Context, q *sqlc.Queries, id kr
 // LinkUser points an existing user at a Kratos identity. It is the operator's
 // manual path (ggl link-user) for accounts no automatic rule can match.
 func (s *Service) LinkUser(ctx context.Context, username, identityID string) error {
-	return s.inTx(ctx, func(q *sqlc.Queries) error {
+	return db.InTx(ctx, s.db, func(q *sqlc.Queries) error {
 		u, err := q.GetUserByUsername(ctx, username)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound

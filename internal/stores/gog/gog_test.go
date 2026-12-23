@@ -759,8 +759,8 @@ func TestNormalizeImageURL(t *testing.T) {
 		"images.gog.com/abc.jpg":                "",
 	}
 	for in, want := range tests {
-		if got := normalizeImageURL(in); got != want {
-			t.Errorf("normalizeImageURL(%q) = %q, want %q", in, got, want)
+		if got := stores.ImageURL(in); got != want {
+			t.Errorf("stores.ImageURL(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

@@ -18,6 +18,7 @@ import (
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/apierr"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/auth"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/db"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
 )
 
@@ -158,7 +159,7 @@ func (s *Service) Create(ctx context.Context, userID int64, name string) (Summar
 		return Summary{}, &auth.RateLimitedError{RetryAfter: retry}
 	}
 	var id int64
-	err = s.inTx(ctx, func(q *sqlc.Queries) error {
+	err = db.InTx(ctx, s.db, func(q *sqlc.Queries) error {
 		var err error
 		id, err = q.CreateGroup(ctx, sqlc.CreateGroupParams{
 			Name: name, CreatedBy: sql.NullInt64{Int64: userID, Valid: true}, CreatedAt: now.Unix(),
@@ -181,7 +182,7 @@ func (s *Service) Create(ctx context.Context, userID int64, name string) (Summar
 func Join(ctx context.Context, q *sqlc.Queries, groupID, userID int64, role string, now time.Time) error {
 	err := q.AddGroupMember(ctx, sqlc.AddGroupMemberParams{GroupID: groupID, UserID: userID, Role: role, JoinedAt: now.Unix()})
 	if err != nil {
-		if isUnique(err) {
+		if db.IsUnique(err) {
 			return apierr.Conflict("already_member", "That user is already in the group.")
 		}
 		return fmt.Errorf("groups: add member: %w", err)
@@ -251,7 +252,7 @@ func (s *Service) Rename(ctx context.Context, userID, groupID int64, name string
 	if err != nil {
 		return err
 	}
-	return s.inTx(ctx, func(q *sqlc.Queries) error {
+	return db.InTx(ctx, s.db, func(q *sqlc.Queries) error {
 		if err := requireOwner(ctx, q, userID, groupID); err != nil {
 			return err
 		}
@@ -265,7 +266,7 @@ func (s *Service) Rename(ctx context.Context, userID, groupID int64, name string
 // Delete removes the group (owner only). Members whose default it was fall
 // back to their earliest-joined remaining group.
 func (s *Service) Delete(ctx context.Context, userID, groupID int64) error {
-	return s.inTx(ctx, func(q *sqlc.Queries) error {
+	return db.InTx(ctx, s.db, func(q *sqlc.Queries) error {
 		if err := requireOwner(ctx, q, userID, groupID); err != nil {
 			return err
 		}
@@ -289,7 +290,7 @@ func deleteGroup(ctx context.Context, q *sqlc.Queries, groupID int64) error {
 // succeed as a no-op; only malformed usernames or unauthorized callers fail.
 func (s *Service) SendJoinRequest(ctx context.Context, userID, groupID int64, username string) error {
 	username = strings.TrimSpace(username)
-	return s.inTx(ctx, func(q *sqlc.Queries) error {
+	return db.InTx(ctx, s.db, func(q *sqlc.Queries) error {
 		if err := requireOwner(ctx, q, userID, groupID); err != nil {
 			return err
 		}
@@ -356,7 +357,7 @@ func (s *Service) AcceptJoinRequest(ctx context.Context, actorID, requestID int6
 		out   Summary
 		stale bool
 	)
-	err := s.inTx(ctx, func(q *sqlc.Queries) error {
+	err := db.InTx(ctx, s.db, func(q *sqlc.Queries) error {
 		r, err := q.GetGroupJoinRequest(ctx, requestID)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && r.TargetUserID != actorID) {
 			return apierr.ErrNotFound()
@@ -444,7 +445,7 @@ func (s *Service) DeclineJoinRequest(ctx context.Context, actorID, requestID int
 // other members remain (transfer first); the last member leaving deletes the
 // group.
 func (s *Service) RemoveMember(ctx context.Context, actorID, groupID, targetID int64) error {
-	return s.inTx(ctx, func(q *sqlc.Queries) error {
+	return db.InTx(ctx, s.db, func(q *sqlc.Queries) error {
 		actor, err := q.GetMembership(ctx, sqlc.GetMembershipParams{GroupID: groupID, UserID: actorID})
 		if errors.Is(err, sql.ErrNoRows) {
 			return errGroupNotFound()
@@ -492,7 +493,7 @@ func removeMember(ctx context.Context, q *sqlc.Queries, groupID, userID int64) e
 // old owner stays as a member. The one-owner unique index is respected by
 // demoting before promoting inside one transaction.
 func (s *Service) TransferOwnership(ctx context.Context, actorID, groupID, newOwnerID int64) error {
-	return s.inTx(ctx, func(q *sqlc.Queries) error {
+	return db.InTx(ctx, s.db, func(q *sqlc.Queries) error {
 		if err := requireOwner(ctx, q, actorID, groupID); err != nil {
 			return err
 		}
@@ -558,22 +559,6 @@ func ResolveOwnedGroups(ctx context.Context, q *sqlc.Queries, userID int64, now 
 		if err := setOwner(ctx, q, gid, userID, next, now); err != nil {
 			return err
 		}
-	}
-	return nil
-}
-
-// inTx runs fn in a write transaction (the driver begins IMMEDIATE).
-func (s *Service) inTx(ctx context.Context, fn func(q *sqlc.Queries) error) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("groups: begin: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := fn(s.q.WithTx(tx)); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("groups: commit: %w", err)
 	}
 	return nil
 }

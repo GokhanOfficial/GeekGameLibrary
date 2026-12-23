@@ -63,7 +63,7 @@ func statusOf(k apierr.Kind) int {
 func pathID(w http.ResponseWriter, r *http.Request, name string) (int64, bool) {
 	id, err := strconv.ParseInt(r.PathValue(name), 10, 64)
 	if err != nil || id < 1 {
-		WriteError(w, http.StatusNotFound, "not_found", "The requested resource was not found.")
+		notFound(w)
 		return 0, false
 	}
 	return id, true

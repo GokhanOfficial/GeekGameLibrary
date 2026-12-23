@@ -22,7 +22,6 @@
 package epic
 
 import (
-	"context"
 	"net/http"
 	"net/url"
 	"strings"
@@ -102,13 +101,4 @@ func baseURL(v, def string) string {
 // built like legendary's EPCAPI.get_auth_url.
 func signInURL() string {
 	return loginURL + "?redirectUrl=" + url.QueryEscape(redirectURL)
-}
-
-// requestError reports a failed round trip without leaking the request URL
-// or the transport error text.
-func requestError(ctx context.Context, op string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return upstreamf(op, "request failed")
 }

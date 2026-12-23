@@ -94,7 +94,7 @@ func (c *Connector) token(ctx context.Context, op string, grant url.Values) (tok
 	form.Set("token_type", tokenType)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.oauthBase+"/account/api/oauth/token", strings.NewReader(form.Encode()))
 	if err != nil {
-		return tokenResponse{}, upstreamf(op, "bad request")
+		return tokenResponse{}, stores.Upstreamf(op, "bad request")
 	}
 	req.SetBasicAuth(clientID, clientSecret)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -103,12 +103,12 @@ func (c *Connector) token(ctx context.Context, op string, grant url.Values) (tok
 
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		return tokenResponse{}, requestError(ctx, op)
+		return tokenResponse{}, stores.RequestError(ctx, op)
 	}
 	defer resp.Body.Close()
-	body, err := readBody(resp.Body, maxSmallBody)
+	body, err := stores.ReadBody(resp.Body, maxSmallBody)
 	if err != nil {
-		return tokenResponse{}, requestError(ctx, op)
+		return tokenResponse{}, stores.RequestError(ctx, op)
 	}
 
 	if resp.StatusCode != http.StatusOK {
@@ -120,7 +120,7 @@ func (c *Connector) token(ctx context.Context, op string, grant url.Values) (tok
 		case e.Error == "invalid_client" || strings.Contains(e.ErrorCode, "invalid_client"):
 			// Epic rotated the launcher credentials: not the user's fault,
 			// relinking would not help. params.go needs an update.
-			return tokenResponse{}, upstreamf(op, "launcher client rejected")
+			return tokenResponse{}, stores.Upstreamf(op, "launcher client rejected")
 		case strings.HasSuffix(e.ErrorCode, "corrective_action_required"):
 			return tokenResponse{}, errCorrective
 		case resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized ||
@@ -135,7 +135,7 @@ func (c *Connector) token(ctx context.Context, op string, grant url.Values) (tok
 
 	var tr tokenResponse
 	if err := json.Unmarshal(body, &tr); err != nil || tr.AccessToken == "" {
-		return tokenResponse{}, upstreamf(op, "malformed token response")
+		return tokenResponse{}, stores.Upstreamf(op, "malformed token response")
 	}
 	return tr, nil
 }
@@ -223,11 +223,11 @@ func (c *Connector) CompleteLink(ctx context.Context, req stores.CompleteLinkReq
 	}
 	cr := c.creds(tr, credentials{})
 	if cr.AccountID == "" || cr.RefreshToken == "" {
-		return stores.LinkedAccount{}, upstreamf(op, "incomplete token response")
+		return stores.LinkedAccount{}, stores.Upstreamf(op, "incomplete token response")
 	}
 	blob, err := cr.marshal()
 	if err != nil {
-		return stores.LinkedAccount{}, upstreamf(op, "cannot encode credentials")
+		return stores.LinkedAccount{}, stores.Upstreamf(op, "cannot encode credentials")
 	}
 	return stores.LinkedAccount{
 		ExternalID:          cr.AccountID,
