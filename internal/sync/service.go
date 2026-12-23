@@ -18,6 +18,7 @@ import (
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc/bulk"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/matching"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/safe"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/stores"
 )
 
@@ -228,7 +229,7 @@ func (s *Service) Enqueue(accountID int64) bool {
 		case <-ctx.Done():
 			return
 		}
-		s.run(ctx, accountID)
+		s.runSafely(ctx, accountID)
 	})
 	return true
 }
@@ -240,7 +241,7 @@ func (s *Service) RunAccount(ctx context.Context, accountID int64) bool {
 		return false
 	}
 	defer s.release(accountID)
-	s.run(ctx, accountID)
+	s.runSafely(ctx, accountID)
 	return true
 }
 
@@ -256,7 +257,7 @@ func (e *CooldownError) Error() string {
 
 // RequestManual starts a manual sync of the user's account in the background.
 // The cooldown is claimed atomically, so concurrent requests start at most
-// one run.
+// one run. While a run is queued or in progress it does nothing.
 func (s *Service) RequestManual(ctx context.Context, userID, accountID int64) error {
 	acct, err := s.q.AcctGetForUser(ctx, sqlc.AcctGetForUserParams{ID: accountID, UserID: userID})
 	if errors.Is(err, sql.ErrNoRows) {
@@ -264,6 +265,12 @@ func (s *Service) RequestManual(ctx context.Context, userID, accountID int64) er
 	}
 	if err != nil {
 		return fmt.Errorf("sync: load account: %w", err)
+	}
+	if s.IsSyncing(accountID) {
+		// Nothing new would start, so keep the cooldown for a request that
+		// does: the current run may have read the library before the user's
+		// latest purchase.
+		return nil
 	}
 	now := s.now()
 	n, err := s.q.AcctStartManualSync(ctx, sqlc.AcctStartManualSyncParams{
@@ -335,6 +342,19 @@ func (s *Service) nextAfter(d time.Duration) int64 {
 	return s.now().Add(d + s.jitter(d)).Unix()
 }
 
+// runSafely is run, with a panic recorded as a failed sync so that one
+// account cannot take the server down.
+func (s *Service) runSafely(ctx context.Context, id int64) {
+	err := safe.Call(func() error {
+		s.run(ctx, id)
+		return nil
+	})
+	if err != nil {
+		s.log.ErrorContext(ctx, "sync: run failed", "account", id, "err", err)
+		s.setFailure(ctx, sqlc.StoreAccount{ID: id}, StatusError, CodeSyncFailed, msgSyncFailed, failureRetryMax)
+	}
+}
+
 // run performs one sync of an account the caller has claimed.
 func (s *Service) run(ctx context.Context, id int64) {
 	acct, err := s.q.AcctGet(ctx, id)
@@ -404,7 +424,11 @@ func (s *Service) run(ctx context.Context, id int64) {
 	}); ok {
 		match = m.MatchAfterSync
 	}
-	if _, err := match(context.WithoutCancel(ctx)); err != nil {
+	// The library is stored: a failure here must not mark the sync failed.
+	if err := safe.Call(func() error {
+		_, err := match(context.WithoutCancel(ctx))
+		return err
+	}); err != nil {
 		log.ErrorContext(ctx, "sync: matching failed", "err", err)
 	}
 }

@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/safe"
 )
 
 const artworkBatchSize = 100
@@ -61,7 +63,11 @@ func (c *Connector) lookupArtwork(ctx context.Context, appIDs []int64) (map[int6
 				start := i * artworkBatchSize
 				batch := appIDs[start:min(start+artworkBatchSize, len(appIDs))]
 				results[i] = make(map[int64]artwork, len(batch))
-				c.lookupBatch(ctx, batch, results[i])
+				// Artwork is optional: these apps fall back to classic URLs.
+				_ = safe.Call(func() error {
+					c.lookupBatch(ctx, batch, results[i])
+					return nil
+				})
 			}
 		})
 	}

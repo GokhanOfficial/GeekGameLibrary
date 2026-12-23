@@ -17,6 +17,7 @@ import (
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/igdb"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/imgproxy"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/safe"
 )
 
 // Defaults for Options.
@@ -130,7 +131,7 @@ func (s *Service) Run(ctx context.Context) {
 	}
 	for {
 		wait := s.interval
-		if err := s.Pass(ctx); err != nil {
+		if err := safe.Call(func() error { return s.Pass(ctx) }); err != nil {
 			if ctx.Err() != nil {
 				return
 			}

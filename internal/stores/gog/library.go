@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/safe"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/stores"
 )
 
@@ -65,7 +66,7 @@ type product struct {
 // GOG rotates refresh tokens, so when the credentials were refreshed the
 // result carries them even if a later step fails: the old refresh token is
 // already dead and the caller must persist the new one regardless of err.
-func (c *Connector) FetchLibrary(ctx context.Context, acct stores.AccountRef, blob []byte) (stores.LibraryResult, error) {
+func (c *Connector) FetchLibrary(ctx context.Context, acct stores.AccountRef, blob []byte) (out stores.LibraryResult, err error) {
 	cr, err := parseCredentials(blob)
 	if err != nil {
 		return stores.LibraryResult{}, err
@@ -100,6 +101,12 @@ func (c *Connector) FetchLibrary(ctx context.Context, acct stores.AccountRef, bl
 		res, _ := withCreds(stores.LibraryResult{})
 		return res, err
 	}
+	// Losing the rotated credentials to a panic would disconnect the account.
+	defer func() {
+		if v := recover(); v != nil {
+			out, err = fail(safe.Panicked(v))
+		}
+	}()
 
 	if cr.AccessToken == "" || !c.now().Add(refreshWindow).Before(cr.ExpiresAt) {
 		if err := rotate(); err != nil {
@@ -194,7 +201,7 @@ func (c *Connector) fetchProducts(ctx context.Context, ids []string) (map[string
 	batches := make([][]product, (len(ids)+productsBatch-1)/productsBatch)
 	workers := min(4, len(batches))
 	for worker := range workers {
-		group.Go(func() error {
+		fetch := func() error {
 			for i := worker; i < len(batches); i += workers {
 				if err := fetchCtx.Err(); err != nil {
 					return err
@@ -215,7 +222,8 @@ func (c *Connector) fetchProducts(ctx context.Context, ids []string) (map[string
 				batches[i] = batch
 			}
 			return nil
-		})
+		}
+		group.Go(func() error { return safe.Call(fetch) })
 	}
 	if err := group.Wait(); err != nil {
 		return nil, err

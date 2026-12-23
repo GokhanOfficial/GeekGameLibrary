@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"golang.org/x/sync/singleflight"
+
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/safe"
 )
 
 // DefaultCacheTTL is how long a whoami answer is reused. A session revoked
@@ -66,7 +68,12 @@ func (v *Validator) Session(ctx context.Context, cookie string) (Session, error)
 	ch := v.flight.DoChan(string(key[:]), func() (any, error) {
 		callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestTimeout)
 		defer cancel()
-		s, err := v.client.Whoami(callCtx, cookie)
+		var s Session
+		// singleflight would turn a panic here into a crash of the process.
+		err := safe.Call(func() (err error) {
+			s, err = v.client.Whoami(callCtx, cookie)
+			return err
+		})
 		if err != nil {
 			return Session{}, err
 		}

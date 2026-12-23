@@ -34,6 +34,7 @@ internal/
   library/               unified, personal and group library queries and filters
   stores/                connector interface, shared types, registry
     steam/ epic/ gog/ amazon/
+  safe/                  recovers panics in background goroutines
   sync/                  scheduler, per-account runner, sync-safety rules
   matching/              IGDB client, normalization, match/merge/split
   itad/                  IsThereAnyDeal API client and rate limiting
@@ -194,4 +195,4 @@ UI notes: Vitrin tokens live in `web/src/index.css` (light, and `.dark` on `<htm
 
 ## Deployment
 
-A multi-stage Dockerfile: Node builds `web/dist`, Go builds a static binary, and the final image is distroless and non-root with `/data` as a volume. CI publishes `linux/amd64` and `linux/arm64` images to GHCR. `docker-compose.yml` runs the app with a bundled Ory Kratos (SQLite) behind a reverse proxy; `docker-compose.central.yml` connects it to a central one.
+A multi-stage Dockerfile: Node builds `web/dist`, Go builds a static binary, and the final image is distroless and non-root with `/data` as a volume. `publish.yml` runs the CI jobs and, only when they pass, publishes `linux/amd64` and `linux/arm64` images to GHCR. `docker-compose.yml` runs the app with a bundled Ory Kratos (SQLite) behind a reverse proxy; `docker-compose.central.yml` connects it to a central one.

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/safe"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/stores"
 )
 
@@ -46,7 +47,11 @@ func (c *Connector) enrichArtwork(ctx context.Context, items []stores.OwnedItem)
 		go func() {
 			defer wg.Done()
 			for i := range jobs {
-				c.enrichOne(ctx, &items[i])
+				// Artwork is optional, so a panic costs one cover only.
+				_ = safe.Call(func() error {
+					c.enrichOne(ctx, &items[i])
+					return nil
+				})
 			}
 		}()
 	}

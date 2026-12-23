@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"time"
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
 )
@@ -76,15 +77,21 @@ func (s *Service) RefreshBanners(ctx context.Context) (int, error) {
 	}
 }
 
-func (s *Service) bannerBatch(ctx context.Context) (updated, listed int, err error) {
+// bannerQueue returns the next games to check and the banner generation they
+// were listed in.
+func (s *Service) bannerQueue(ctx context.Context, now time.Time) (uint64, []sqlc.MatchListGamesNeedingBannersRow, error) {
 	s.mu.Lock()
-	generation := s.bannerGeneration
-	now := s.now()
+	defer s.mu.Unlock()
 	rows, err := s.q.MatchListGamesNeedingBanners(ctx, sqlc.MatchListGamesNeedingBannersParams{
 		SgdbCheckedAt: sql.NullInt64{Int64: now.Add(-MetadataMaxAge).Unix(), Valid: true},
 		Limit:         int64(s.batch),
 	})
-	s.mu.Unlock()
+	return s.bannerGeneration, rows, err
+}
+
+func (s *Service) bannerBatch(ctx context.Context) (updated, listed int, err error) {
+	now := s.now()
+	generation, rows, err := s.bannerQueue(ctx, now)
 	if err != nil {
 		return 0, 0, fmt.Errorf("matching: list banner queue: %w", err)
 	}

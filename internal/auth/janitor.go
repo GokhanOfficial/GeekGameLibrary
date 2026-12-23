@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/safe"
 )
 
 // DefaultJanitorInterval is how often expired rows are purged.
@@ -70,7 +71,7 @@ func (j *Janitor) Run(ctx context.Context, interval time.Duration) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
-		if err := j.RunOnce(ctx); err != nil && ctx.Err() == nil {
+		if err := safe.Call(func() error { return j.RunOnce(ctx) }); err != nil && ctx.Err() == nil {
 			j.log.WarnContext(ctx, "auth janitor", "err", err)
 		}
 		select {
