@@ -9,23 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/GokhanOfficial/GeekGameLibrary/internal/db"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/dbtest"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
 )
-
-func openDB(t *testing.T) *sql.DB {
-	t.Helper()
-	ctx := context.Background()
-	conn, err := db.Open(ctx, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	if _, err := db.Migrate(ctx, conn); err != nil {
-		t.Fatal(err)
-	}
-	return conn
-}
 
 func addProduct(t *testing.T, conn *sql.DB, store, pid, title, cover string, locked bool) int64 {
 	t.Helper()
@@ -70,7 +56,7 @@ func gameCount(t *testing.T, conn *sql.DB) int {
 
 func TestMatchProductAttachesAndCreates(t *testing.T) {
 	ctx := context.Background()
-	conn := openDB(t)
+	conn := dbtest.Open(t)
 	q := sqlc.New(conn)
 
 	steam := addProduct(t, conn, "steam", "292030", "The Witcher 3: Wild Hunt", "https://cdn.example.com/steam.jpg", false)
@@ -110,7 +96,7 @@ func TestMatchProductAttachesAndCreates(t *testing.T) {
 
 func TestMatchProductBackfillsMissingArtwork(t *testing.T) {
 	ctx := context.Background()
-	conn := openDB(t)
+	conn := dbtest.Open(t)
 	q := sqlc.New(conn)
 	a := addProduct(t, conn, "gog", "1", "Hades", "", false)
 	b := addProduct(t, conn, "steam", "2", "Hades", "https://cdn.example.com/hades.jpg", false)
@@ -129,7 +115,7 @@ func TestMatchProductBackfillsMissingArtwork(t *testing.T) {
 
 func TestMatchProductNeverTouchesLockedProducts(t *testing.T) {
 	ctx := context.Background()
-	conn := openDB(t)
+	conn := dbtest.Open(t)
 	q := sqlc.New(conn)
 	id := addProduct(t, conn, "steam", "1", "Portal", "", true)
 	res, err := MatchProduct(ctx, q, product(t, conn, id))
@@ -167,7 +153,7 @@ func TestMatchProductNeverTouchesLockedProducts(t *testing.T) {
 
 func TestMatchUnmatchedBatches(t *testing.T) {
 	ctx := context.Background()
-	conn := openDB(t)
+	conn := dbtest.Open(t)
 	tx, err := conn.Begin()
 	if err != nil {
 		t.Fatal(err)
@@ -202,7 +188,7 @@ func TestMatchUnmatchedBatches(t *testing.T) {
 
 func TestSymbolOnlyTitlesStaySeparate(t *testing.T) {
 	ctx := context.Background()
-	conn := openDB(t)
+	conn := dbtest.Open(t)
 	q := sqlc.New(conn)
 	a := addProduct(t, conn, "steam", "1", "???", "", false)
 	b := addProduct(t, conn, "steam", "2", "!!!", "", false)

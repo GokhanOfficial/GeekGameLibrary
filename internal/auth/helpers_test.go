@@ -8,27 +8,13 @@ import (
 	"database/sql"
 	"testing"
 
-	"github.com/GokhanOfficial/GeekGameLibrary/internal/db"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/dbtest"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/kratos"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/kratos/kratostest"
 )
 
 var testCSRFKey = bytes.Repeat([]byte{7}, 32)
-
-func openDB(t *testing.T) *sql.DB {
-	t.Helper()
-	ctx := context.Background()
-	conn, err := db.Open(ctx, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	if _, err := db.Migrate(ctx, conn); err != nil {
-		t.Fatal(err)
-	}
-	return conn
-}
 
 type fixture struct {
 	db       *sql.DB
@@ -43,7 +29,7 @@ func newFixture(t *testing.T) *fixture { return newFixtureWithAdmins(t, AdminPol
 
 func newFixtureWithAdmins(t *testing.T, admins AdminPolicy) *fixture {
 	t.Helper()
-	f := &fixture{db: openDB(t), clock: newClock(), kratos: kratostest.New(t)}
+	f := &fixture{db: dbtest.Open(t), clock: newClock(), kratos: kratostest.New(t)}
 	f.q = sqlc.New(f.db)
 	f.svc = NewService(ServiceDeps{DB: f.db, Admins: admins, Now: f.clock.Now})
 	f.sessions = NewSessions(f.svc, kratos.NewValidator(kratos.NewClient(f.kratos.URL, nil), 0, nil), testCSRFKey, SessionOptions{})

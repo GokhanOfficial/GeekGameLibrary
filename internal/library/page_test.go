@@ -4,13 +4,11 @@ package library
 
 import (
 	"bytes"
-	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/devseed"
 )
@@ -336,44 +334,61 @@ func TestRecentCanHideObscureGames(t *testing.T) {
 	}
 }
 
-func TestPagePerformanceAndSigning(t *testing.T) {
+// Library reads go over the whole scope (D31), so their work per game must stay
+// small. It is counted in allocations: unlike elapsed time (BenchmarkServicePage)
+// they do not depend on how busy the machine is.
+func TestLibraryWorkStaysBounded(t *testing.T) {
 	f := newFx(t)
 	me := f.user("admin")
-	games, limit := 3000, 400*time.Millisecond
-	if raceEnabled {
-		games, limit = 600, 6*time.Second
-	}
-	res, err := devseed.Seed(f.ctx, f.db, devseed.Options{Users: 4, Games: games, OwnedFraction: 0.5, BaseUserID: me, Seed: 42, Now: f.now})
+	res, err := devseed.Seed(f.ctx, f.db, devseed.Options{Users: 4, Games: 400, OwnedFraction: 0.5, BaseUserID: me, Seed: 42, Now: f.now})
 	if err != nil {
 		t.Fatal(err)
 	}
 	sc := Scope{Group: true, GroupID: res.GroupID}
+	snap, err := f.svc.Snapshot(f.ctx, me, sc)
+	if err != nil || len(snap.Games) < 320 {
+		t.Fatalf("snapshot: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		max  float64 // allocations per game
+		read func() error
+	}{
+		{"page", 25, func() error { _, err := f.svc.Page(f.ctx, me, sc, PageQuery{}); return err }},
+		{"search page", 25, func() error {
+			_, err := f.svc.Page(f.ctx, me, sc, PageQuery{Search: "a", Sort: SortByPlaytime})
+			return err
+		}},
+		{"snapshot", 80, func() error { _, err := f.svc.Snapshot(f.ctx, me, sc); return err }},
+		{"recent", 25, func() error { _, err := f.svc.Recent(f.ctx, me, sc, true); return err }},
+		{"list", 1, func() error { _, err := f.svc.List(f.ctx, me); return err }},
+		{"detail", 1, func() error { _, err := f.svc.Game(f.ctx, me, sc, snap.Games[0].ID); return err }},
+	} {
+		perGame := testing.AllocsPerRun(3, func() {
+			if err := tc.read(); err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+		}) / float64(len(snap.Games))
+		t.Logf("%s: %.2f allocations per game", tc.name, perGame)
+		if perGame > tc.max {
+			t.Errorf("%s: %.2f allocations per game, want at most %.0f", tc.name, perGame, tc.max)
+		}
+	}
+}
+
+func TestPageSignsOnlyItsCards(t *testing.T) {
+	f := newFx(t)
+	me := f.user("admin")
+	if _, err := devseed.Seed(f.ctx, f.db, devseed.Options{Users: 1, Games: 300, OwnedFraction: 1, BaseUserID: me, Seed: 42, Now: f.now}); err != nil {
+		t.Fatal(err)
+	}
 	var signed int
 	sign := f.svc.sign
 	f.svc.sign = func(src string) *string { signed++; return sign(src) }
-
-	for name, q := range map[string]PageQuery{"title": {}, "search": {Search: "a", Sort: SortByPlaytime}} {
-		f.page(me, sc, q) // warm up
-		signed = 0
-		start := time.Now()
-		p := f.page(me, sc, q)
-		took := time.Since(start)
-		if len(p.Games) != DefaultPageLimit || p.FilteredTotal < games/2 {
-			t.Fatalf("%s: %d of %d games", name, len(p.Games), p.FilteredTotal)
-		}
-		// At most a cover and a hero per returned card.
-		if signed == 0 || signed > 2*DefaultPageLimit {
-			t.Errorf("%s: signed %d URLs for %d cards", name, signed, len(p.Games))
-		}
-		if took > limit {
-			t.Errorf("%s page took %v", name, took)
-		}
-		body, _ := json.Marshal(p)
-		var z bytes.Buffer
-		zw := gzip.NewWriter(&z)
-		_, _ = zw.Write(body)
-		_ = zw.Close()
-		t.Logf("%s: %d of %d games in %v, %d URLs signed, %d bytes JSON, %d bytes gzip", name, len(p.Games), p.Total, took, signed, len(body), z.Len())
+	p := f.page(me, Scope{}, PageQuery{})
+	// At most a cover and a hero per returned card.
+	if len(p.Games) != DefaultPageLimit || p.Total <= DefaultPageLimit || signed == 0 || signed > 2*DefaultPageLimit {
+		t.Errorf("signed %d URLs for %d of %d games", signed, len(p.Games), p.Total)
 	}
 }
 

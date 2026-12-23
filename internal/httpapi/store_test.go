@@ -22,7 +22,7 @@ import (
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/auth"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/config"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/crypto"
-	"github.com/GokhanOfficial/GeekGameLibrary/internal/db"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/dbtest"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/devseed"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/giveaways"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/imgproxy"
@@ -74,15 +74,7 @@ func newStoreEnv(t *testing.T) *storeEnv {
 
 func newStoreEnvWithITAD(t *testing.T, client *itad.Client) *storeEnv {
 	t.Helper()
-	ctx := context.Background()
-	conn, err := db.Open(ctx, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	if _, err := db.Migrate(ctx, conn); err != nil {
-		t.Fatal(err)
-	}
+	conn := dbtest.Open(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	keys, err := crypto.DeriveKeys(bytes.Repeat([]byte{7}, 32))
 	if err != nil {

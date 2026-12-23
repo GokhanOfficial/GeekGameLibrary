@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/GokhanOfficial/GeekGameLibrary/internal/db"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/dbtest"
 )
 
 type sourceFunc struct {
@@ -33,14 +33,7 @@ func TestRunSurvivesAPanic(t *testing.T) {
 }
 
 func TestSourcePanicDoesNotStopTheOthers(t *testing.T) {
-	conn, err := db.Open(t.Context(), t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	if _, err := db.Migrate(t.Context(), conn); err != nil {
-		t.Fatal(err)
-	}
+	conn := dbtest.Open(t)
 	s := New(Options{DB: conn, Sources: []Source{
 		sourceFunc{sourceEpic, func() ([]Item, error) { panic("parser bug") }},
 		sourceFunc{sourceLuna, func() ([]Item, error) {

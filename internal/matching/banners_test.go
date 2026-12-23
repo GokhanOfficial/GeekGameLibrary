@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/dbtest"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/igdb"
 )
@@ -40,7 +41,7 @@ func (f *fakeSGDB) BannerByTitle(_ context.Context, title string) (string, error
 
 func TestBannerPriorityAndReset(t *testing.T) {
 	ctx := context.Background()
-	conn := openDB(t)
+	conn := dbtest.Open(t)
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 
 	// 1. Steam game with store header hero.

@@ -15,7 +15,7 @@ import (
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/apierr"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/auth"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/config"
-	"github.com/GokhanOfficial/GeekGameLibrary/internal/db"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/dbtest"
 )
 
 func newSvc(t *testing.T, env map[string]string) *Service {
@@ -25,15 +25,7 @@ func newSvc(t *testing.T, env map[string]string) *Service {
 
 func newSvcWith(t *testing.T, o Options) *Service {
 	t.Helper()
-	ctx := context.Background()
-	conn, err := db.Open(ctx, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	if _, err := db.Migrate(ctx, conn); err != nil {
-		t.Fatal(err)
-	}
+	conn := dbtest.Open(t)
 	s, err := New(conn, o)
 	if err != nil {
 		t.Fatal(err)

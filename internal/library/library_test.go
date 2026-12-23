@@ -13,8 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/GokhanOfficial/GeekGameLibrary/internal/db"
-	"github.com/GokhanOfficial/GeekGameLibrary/internal/devseed"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/dbtest"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/imgproxy"
 )
 
@@ -29,14 +28,7 @@ type fx struct {
 func newFx(t testing.TB) *fx {
 	t.Helper()
 	ctx := context.Background()
-	conn, err := db.Open(ctx, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	if _, err := db.Migrate(ctx, conn); err != nil {
-		t.Fatal(err)
-	}
+	conn := dbtest.Open(t)
 	now := time.Unix(1_800_000_000, 0)
 	return &fx{t: t, db: conn, ctx: ctx, now: now,
 		svc: New(conn, imgproxy.NewSigner(bytes.Repeat([]byte{1}, 32)), func() time.Time { return now })}
@@ -932,68 +924,6 @@ func TestRecentInitialImportsOnly(t *testing.T) {
 	r := f.recent(alice, Scope{})
 	if len(r) != MaxRecent || r[0].Title != "Game 29" {
 		t.Errorf("recent %s", brief(r))
-	}
-}
-
-func TestLargeLibraryPerformance(t *testing.T) {
-	f := newFx(t)
-	baseUser := f.user("admin")
-	games := 3000
-	if raceEnabled {
-		games = 600 // the race detector makes seeding 15x slower; timings are checked at full size without it
-	}
-	res, err := devseed.Seed(f.ctx, f.db, devseed.Options{Users: 4, Games: games, OwnedFraction: 0.5, BaseUserID: baseUser, Seed: 42, Now: f.now})
-	if err != nil {
-		t.Fatal(err)
-	}
-	scope := Scope{Group: true, GroupID: res.GroupID}
-
-	limit := 400 * time.Millisecond
-	if raceEnabled {
-		limit = 6 * time.Second // the race detector slows this 10-20x
-	}
-	timeIt := func(name string, fn func()) time.Duration {
-		fn() // warm up
-		best := time.Hour
-		for range 3 {
-			t0 := time.Now()
-			fn()
-			if d := time.Since(t0); d < best {
-				best = d
-			}
-		}
-		t.Logf("%-22s %v", name, best)
-		return best
-	}
-	var snap *Snapshot
-	if d := timeIt("group snapshot", func() { snap, err = f.svc.Snapshot(f.ctx, baseUser, scope) }); d > limit {
-		t.Errorf("group snapshot took %v", d)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("group library: %d games, %d owner rows", len(snap.Games), res.Ownerships)
-	if len(snap.Games) < games*8/10 {
-		t.Errorf("only %d games in the pooled library", len(snap.Games))
-	}
-	if d := timeIt("personal snapshot", func() { _, err = f.svc.Snapshot(f.ctx, baseUser, Scope{}) }); d > limit {
-		t.Errorf("personal snapshot took %v", d)
-	}
-	if d := timeIt("list", func() { _, err = f.svc.List(f.ctx, baseUser) }); d > limit {
-		t.Errorf("list took %v", d)
-	}
-	if d := timeIt("recent", func() { _, err = f.svc.Recent(f.ctx, baseUser, scope, false) }); d > limit {
-		t.Errorf("recent took %v", d)
-	}
-	if d := timeIt("game detail", func() { _, err = f.svc.Game(f.ctx, baseUser, scope, snap.Games[0].ID) }); d > limit {
-		t.Errorf("detail took %v", d)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	list, _ := f.svc.List(f.ctx, baseUser)
-	if list[1].GameCount != snap.Summary.GameCount {
-		t.Errorf("list says %d games, snapshot %d", list[1].GameCount, snap.Summary.GameCount)
 	}
 }
 
