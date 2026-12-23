@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { cancelUnfinishedImage } from '@/lib/images'
 import { cssVars, gameColor } from '@/lib/members'
 
 type Props = {
@@ -35,10 +36,11 @@ function ArtInner({ gameId, title, kind, list, className, priority }: InnerProps
       {src && (
         <img
           key={src}
+          ref={cancelUnfinishedImage}
           src={src}
           alt=""
           loading={priority ? 'eager' : 'lazy'}
-          fetchPriority={priority ? 'high' : undefined}
+          fetchPriority={priority ? 'high' : 'low'}
           decoding="async"
           onError={() => setFailed((n) => n + 1)}
         />
