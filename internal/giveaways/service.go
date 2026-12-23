@@ -111,7 +111,7 @@ func (s *Service) Run(ctx context.Context) {
 	ticker := time.NewTicker(refreshInterval)
 	defer ticker.Stop()
 	for {
-		if err := s.refresh(ctx); err != nil && ctx.Err() == nil {
+		if err := safe.Call(func() error { return s.refresh(ctx) }); err != nil && ctx.Err() == nil {
 			s.log.WarnContext(ctx, "giveaways: refresh failed", "err", err)
 		}
 		select {

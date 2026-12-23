@@ -19,6 +19,19 @@ func (s sourceFunc) Name() string                          { return s.name }
 func (sourceFunc) Enabled() bool                           { return true }
 func (s sourceFunc) Fetch(context.Context) ([]Item, error) { return s.fetch() }
 
+// A panic outside a source, here from a nil query set, must not end Run either.
+func TestRunSurvivesAPanic(t *testing.T) {
+	s := New(Options{Sources: []Source{sourceFunc{sourceEpic, func() ([]Item, error) { return nil, errCatalog }}}})
+	s.q = nil
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { s.Run(ctx); close(done) }()
+	s.pending <- struct{}{}
+	s.pending <- struct{}{} // accepted only when Run reached its next round
+	cancel()
+	<-done
+}
+
 func TestSourcePanicDoesNotStopTheOthers(t *testing.T) {
 	conn, err := db.Open(t.Context(), t.TempDir())
 	if err != nil {

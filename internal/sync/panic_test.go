@@ -16,6 +16,39 @@ func (panicConn) FetchLibrary(context.Context, stores.AccountRef, []byte) (store
 	panic("connector bug")
 }
 
+// slowMatcher waits for the end of its context, like a long IGDB lookup.
+type slowMatcher struct{ started chan struct{} }
+
+func (m slowMatcher) MatchUnmatched(ctx context.Context) (int, error) {
+	close(m.started)
+	<-ctx.Done()
+	return 0, ctx.Err()
+}
+
+// Docker kills the container after ten seconds, so matching must not hold up
+// a shutdown. The library itself is stored by then.
+func TestShutdownInterruptsMatching(t *testing.T) {
+	e := newEnv(t)
+	m := slowMatcher{make(chan struct{})}
+	e.svc.matcher = m
+	e.conn.set(stores.LibraryResult{Items: items(2)}, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	e.svc.Start(ctx)
+	e.svc.Enqueue(e.acct)
+	<-m.started
+	cancel()
+	done := make(chan struct{})
+	go func() { e.svc.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("matching held up the shutdown")
+	}
+	if a := e.account(t); a.Status != StatusOK || a.ItemCount != 2 {
+		t.Errorf("account: %+v, want the stored sync", a)
+	}
+}
+
 type panicMatcher struct{}
 
 func (panicMatcher) MatchUnmatched(context.Context) (int, error) { panic("matcher bug") }

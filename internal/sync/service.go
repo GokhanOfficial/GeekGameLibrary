@@ -218,6 +218,12 @@ func (s *Service) Enqueue(accountID int64) bool {
 	if !s.claim(accountID) {
 		return false
 	}
+	s.start(accountID)
+	return true
+}
+
+// start runs a claimed account in the background and releases it afterwards.
+func (s *Service) start(accountID int64) {
 	s.mu.Lock()
 	ctx := s.base
 	s.mu.Unlock()
@@ -231,7 +237,6 @@ func (s *Service) Enqueue(accountID int64) bool {
 		}
 		s.runSafely(ctx, accountID)
 	})
-	return true
 }
 
 // RunAccount runs one sync synchronously. It returns false without doing
@@ -266,12 +271,18 @@ func (s *Service) RequestManual(ctx context.Context, userID, accountID int64) er
 	if err != nil {
 		return fmt.Errorf("sync: load account: %w", err)
 	}
-	if s.IsSyncing(accountID) {
+	if !s.claim(accountID) {
 		// Nothing new would start, so keep the cooldown for a request that
 		// does: the current run may have read the library before the user's
 		// latest purchase.
 		return nil
 	}
+	started := false
+	defer func() {
+		if !started {
+			s.release(accountID)
+		}
+	}()
 	now := s.now()
 	n, err := s.q.AcctStartManualSync(ctx, sqlc.AcctStartManualSyncParams{
 		CooldownEnd: sql.NullInt64{Int64: now.Add(s.cooldown).Unix(), Valid: true},
@@ -286,7 +297,8 @@ func (s *Service) RequestManual(ctx context.Context, userID, accountID int64) er
 		wait := time.Unix(acct.ManualSyncAfter.Int64, 0).Sub(now)
 		return &CooldownError{RetryAfter: max(wait, time.Second)}
 	}
-	s.Enqueue(accountID)
+	started = true
+	s.start(accountID)
 	return nil
 }
 
@@ -426,9 +438,9 @@ func (s *Service) run(ctx context.Context, id int64) {
 	}
 	// The library is stored: a failure here must not mark the sync failed.
 	if err := safe.Call(func() error {
-		_, err := match(context.WithoutCancel(ctx))
+		_, err := match(ctx)
 		return err
-	}); err != nil {
+	}); err != nil && ctx.Err() == nil { // interrupted by a shutdown: RunDue resumes it
 		log.ErrorContext(ctx, "sync: matching failed", "err", err)
 	}
 }
