@@ -6,7 +6,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"path/filepath"
 	"testing"
 
 	"github.com/pressly/goose/v3"
@@ -106,29 +105,6 @@ func TestMigrateAndSettings(t *testing.T) {
 	}
 }
 
-// TestFTS5Available guards the planned full-text search over game titles.
-func TestFTS5Available(t *testing.T) {
-	conn, err := openPath(context.Background(), filepath.Join(t.TempDir(), "fts.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-
-	if _, err := conn.Exec(`CREATE VIRTUAL TABLE t USING fts5(title)`); err != nil {
-		t.Fatalf("fts5 not available: %v", err)
-	}
-	if _, err := conn.Exec(`INSERT INTO t(title) VALUES ('The Witcher 3: Wild Hunt'), ('Portal 2')`); err != nil {
-		t.Fatal(err)
-	}
-	var title string
-	if err := conn.QueryRow(`SELECT title FROM t WHERE t MATCH 'witcher'`).Scan(&title); err != nil {
-		t.Fatal(err)
-	}
-	if title != "The Witcher 3: Wild Hunt" {
-		t.Fatalf("unexpected match %q", title)
-	}
-}
-
 // TestCoreSchemaInvariants checks constraints the service layer relies on.
 func TestCoreSchemaInvariants(t *testing.T) {
 	ctx := context.Background()
@@ -153,20 +129,6 @@ func TestCoreSchemaInvariants(t *testing.T) {
 	}
 	if _, err := conn.ExecContext(ctx, `INSERT INTO invites (token_hash, kind, expires_at, created_at) VALUES (x'01', 'group', 0, 0)`); err == nil {
 		t.Fatal("a group invite needs a group")
-	}
-
-	mustExec(`INSERT INTO games (id, title, sort_title, normalized_title, created_at) VALUES (1, 'Pokémon Légendes', 'pokemon legendes', 'pokemon legendes', 0)`)
-	var id int64
-	if err := conn.QueryRowContext(ctx, `SELECT rowid FROM games_fts WHERE games_fts MATCH '"pokemon"'`).Scan(&id); err != nil || id != 1 {
-		t.Fatalf("fts insert trigger / diacritics: id=%d err=%v", id, err)
-	}
-	mustExec(`UPDATE games SET title = 'Hades' WHERE id = 1`)
-	if err := conn.QueryRowContext(ctx, `SELECT rowid FROM games_fts WHERE games_fts MATCH '"hades"'`).Scan(&id); err != nil || id != 1 {
-		t.Fatalf("fts update trigger: id=%d err=%v", id, err)
-	}
-	mustExec(`DELETE FROM games WHERE id = 1`)
-	if err := conn.QueryRowContext(ctx, `SELECT rowid FROM games_fts WHERE games_fts MATCH '"hades"'`).Scan(&id); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("fts delete trigger: err=%v", err)
 	}
 }
 
@@ -332,5 +294,51 @@ func TestMigration00012KeepsUserData(t *testing.T) {
 	}
 	if _, err := provider.Up(ctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMigration00013KeepsGamesAndProducts(t *testing.T) {
+	ctx := t.Context()
+	conn := openTemp(t)
+	provider, err := goose.NewProvider(goose.DialectSQLite3, conn, migrations.FS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.UpTo(ctx, 12); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO games (id, title, sort_title, normalized_title, igdb_id, cover_url, logo_url, created_at) VALUES (1, 'Hades', 'hades', 'hades', 7, 'https://example.com/c.jpg', 'x', 5)`,
+		`INSERT INTO store_products (id, store, store_product_id, title, game_id, match_locked, external_ids, raw, created_at, updated_at) VALUES (3, 'gog', '45', 'Hades', 1, 1, '{"gog":"45"}', '{}', 5, 6)`,
+	} {
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(when string) {
+		t.Helper()
+		var game, product string
+		if err := conn.QueryRowContext(ctx, `SELECT title || igdb_id || cover_url || created_at FROM games WHERE id = 1`).Scan(&game); err != nil || game != "Hades7https://example.com/c.jpg5" {
+			t.Fatalf("%s: game %q, %v", when, game, err)
+		}
+		if err := conn.QueryRowContext(ctx, `SELECT store_product_id || game_id || match_locked || external_ids || updated_at FROM store_products WHERE id = 3`).Scan(&product); err != nil || product != `4511{"gog":"45"}6` {
+			t.Fatalf("%s: product %q, %v", when, product, err)
+		}
+	}
+	if _, err := provider.UpTo(ctx, 13); err != nil {
+		t.Fatal(err)
+	}
+	check("up")
+	var left int
+	if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE sql LIKE '%games_fts%' OR sql LIKE '%logo_url%' OR name = 'games_sort_title'`).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("%d unused objects left, %v", left, err)
+	}
+	if _, err := provider.DownTo(ctx, 12); err != nil {
+		t.Fatal(err)
+	}
+	check("down")
+	var id int64
+	if err := conn.QueryRowContext(ctx, `SELECT rowid FROM games_fts WHERE games_fts MATCH 'hades'`).Scan(&id); err != nil || id != 1 {
+		t.Fatalf("index not rebuilt: %d, %v", id, err)
 	}
 }

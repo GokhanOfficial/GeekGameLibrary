@@ -462,10 +462,6 @@ func TestFetchLibraryValidToken(t *testing.T) {
 	if quest.ExternalIDs["amazon_product"] != want[0] || quest.ExternalIDs["amazon_asin"] != "B000FAKE01" || len(quest.ExternalIDs) != 2 {
 		t.Fatalf("external ids = %v", quest.ExternalIDs)
 	}
-	var raw map[string]any
-	if err := json.Unmarshal(quest.Raw, &raw); err != nil || raw["asin"] != "B000FAKE01" || raw["product_line"] != "Twitch:FuelGame" {
-		t.Fatalf("raw = %s", quest.Raw)
-	}
 	racer := res.Items[1]
 	if racer.Title != "Example Racer" || racer.CoverURL != "" ||
 		racer.HeroURL != "https://m.media-amazon.com/images/I/fake-racer-bg1.jpg" || len(racer.ExternalIDs) != 1 {

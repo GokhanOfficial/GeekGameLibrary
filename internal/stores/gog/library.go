@@ -50,12 +50,6 @@ type product struct {
 	Links    struct {
 		ProductCard string `json:"product_card"`
 	} `json:"links"`
-	ReleaseDate string `json:"release_date"`
-	Compat      struct {
-		Windows bool `json:"windows"`
-		OSX     bool `json:"osx"`
-		Linux   bool `json:"linux"`
-	} `json:"content_system_compatibility"`
 	Images struct {
 		Background string `json:"background"`
 	} `json:"images"`
@@ -247,15 +241,6 @@ func buildItem(id string, p product) stores.OwnedItem {
 	if storeURL == "" && p.Slug != "" {
 		storeURL = "https://www.gog.com/game/" + url.PathEscape(p.Slug)
 	}
-	raw, _ := json.Marshal(struct {
-		ID          string `json:"id"`
-		Slug        string `json:"slug,omitempty"`
-		GameType    string `json:"game_type"`
-		ReleaseDate string `json:"release_date,omitempty"`
-		Windows     bool   `json:"windows"`
-		OSX         bool   `json:"osx"`
-		Linux       bool   `json:"linux"`
-	}{id, p.Slug, p.GameType, p.ReleaseDate, p.Compat.Windows, p.Compat.OSX, p.Compat.Linux})
 	return stores.OwnedItem{
 		ProductID:   id,
 		Title:       title,
@@ -263,7 +248,6 @@ func buildItem(id string, p product) stores.OwnedItem {
 		LaunchRef:   "goggalaxy://openGameView/" + id,
 		StoreURL:    storeURL,
 		ExternalIDs: map[string]string{"gog": id},
-		Raw:         raw,
 	}
 }
 

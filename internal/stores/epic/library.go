@@ -14,7 +14,6 @@ package epic
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -70,9 +69,6 @@ type catalogItem struct {
 	MainGameItem *struct {
 		ID string `json:"id"`
 	} `json:"mainGameItem"`
-	ReleaseInfo []struct {
-		Platform []string `json:"platform"`
-	} `json:"releaseInfo"`
 }
 
 // owned is one library entry grouped by catalog item.
@@ -419,26 +415,6 @@ func buildItem(o owned, ci catalogItem) stores.OwnedItem {
 	if title == "" {
 		title = o.appName
 	}
-	var cats, platforms []string
-	for _, cat := range ci.Categories {
-		cats = append(cats, cat.Path)
-	}
-	seen := map[string]bool{}
-	for _, ri := range ci.ReleaseInfo {
-		for _, p := range ri.Platform {
-			if !seen[p] {
-				seen[p] = true
-				platforms = append(platforms, p)
-			}
-		}
-	}
-	raw, _ := json.Marshal(struct {
-		Namespace     string   `json:"namespace"`
-		CatalogItemID string   `json:"catalog_item_id"`
-		AppName       string   `json:"app_name"`
-		Categories    []string `json:"categories,omitempty"`
-		Platforms     []string `json:"platforms,omitempty"`
-	}{o.namespace, o.catalogItemID, o.appName, cats, platforms})
 	return stores.OwnedItem{
 		ProductID: o.key(),
 		Title:     title,
@@ -450,6 +426,5 @@ func buildItem(o owned, ci catalogItem) stores.OwnedItem {
 			"epic_catalog_item": o.catalogItemID,
 			"epic_app_name":     o.appName,
 		},
-		Raw: raw,
 	}
 }

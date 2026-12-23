@@ -476,16 +476,6 @@ func TestFetchLibraryValidToken(t *testing.T) {
 	if fmt.Sprint(alpha.ExternalIDs) != fmt.Sprint(wantIDs) {
 		t.Fatalf("external ids = %v", alpha.ExternalIDs)
 	}
-	var raw map[string]any
-	if err := json.Unmarshal(alpha.Raw, &raw); err != nil || raw["app_name"] != "AlphaApp" {
-		t.Fatalf("raw = %s (%v)", alpha.Raw, err)
-	}
-	if strings.Contains(string(alpha.Raw), "fake-") || strings.Contains(string(alpha.Raw), testAccountID) {
-		t.Fatalf("raw leaks secrets or account data: %s", alpha.Raw)
-	}
-	if strings.Contains(string(alpha.Raw), "playtime") || strings.Contains(string(alpha.Raw), "totalTime") {
-		t.Fatalf("raw includes playtime: %s", alpha.Raw)
-	}
 
 	beta := res.Items[1]
 	if beta.Title != "Beta Game" ||

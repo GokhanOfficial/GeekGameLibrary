@@ -423,13 +423,6 @@ func TestFetchLibrary(t *testing.T) {
 	if want := "https://assets.example.com/store_item_assets/steam/apps/10001/0123456789abcdef0123456789abcdef01234567/header.jpg?t=1700000001"; one.HeroURL != want {
 		t.Errorf("hero = %q, want %q", one.HeroURL, want)
 	}
-	var raw map[string]any
-	if err := json.Unmarshal(one.Raw, &raw); err != nil {
-		t.Fatalf("raw: %v", err)
-	}
-	if _, ok := raw["playtime_forever"]; ok || raw["appid"] != float64(10001) {
-		t.Errorf("raw not trimmed: %s", one.Raw)
-	}
 
 	two := res.Items[1]
 	if two.LastPlayedAt != nil {

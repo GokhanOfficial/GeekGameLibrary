@@ -10,7 +10,6 @@ package stores
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -137,9 +136,6 @@ type OwnedItem struct {
 	// ExternalIDs holds ids useful for cross-store matching keyed by
 	// source, e.g. {"steam": "620"} or {"epic_slug": "..."}.
 	ExternalIDs map[string]string
-	// Raw is a trimmed JSON document kept for debugging and later
-	// re-processing. It must not contain tokens or personal data.
-	Raw json.RawMessage
 }
 
 // Connector is implemented by each store package.

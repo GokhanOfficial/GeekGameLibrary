@@ -36,9 +36,9 @@ func product(t *testing.T, conn *sql.DB, id int64) sqlc.StoreProduct {
 	t.Helper()
 	var p sqlc.StoreProduct
 	err := conn.QueryRow(`SELECT id, store, store_product_id, title, game_id, match_source, match_locked, matched_at,
-		cover_url, hero_url, launch_ref, store_url, raw, created_at, updated_at FROM store_products WHERE id = ?`, id).
+		cover_url, hero_url, launch_ref, store_url, created_at, updated_at FROM store_products WHERE id = ?`, id).
 		Scan(&p.ID, &p.Store, &p.StoreProductID, &p.Title, &p.GameID, &p.MatchSource, &p.MatchLocked, &p.MatchedAt,
-			&p.CoverUrl, &p.HeroUrl, &p.LaunchRef, &p.StoreUrl, &p.Raw, &p.CreatedAt, &p.UpdatedAt)
+			&p.CoverUrl, &p.HeroUrl, &p.LaunchRef, &p.StoreUrl, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,15 +63,15 @@ func TestMatchProductAttachesAndCreates(t *testing.T) {
 	gog := addProduct(t, conn, "gog", "1495134320", "The Witcher® 3: Wild Hunt - Game of the Year Edition", "https://cdn.example.com/gog.jpg", false)
 	other := addProduct(t, conn, "gog", "2", "Witcher 2", "", false)
 
-	r1, err := MatchProduct(ctx, q, product(t, conn, steam))
+	r1, err := matchProduct(ctx, q, product(t, conn, steam), time.Now())
 	if err != nil || r1.Source != SourceNew {
 		t.Fatalf("first match: %+v %v", r1, err)
 	}
-	r2, err := MatchProduct(ctx, q, product(t, conn, gog))
+	r2, err := matchProduct(ctx, q, product(t, conn, gog), time.Now())
 	if err != nil || r2.Source != SourceTitle || r2.GameID != r1.GameID {
 		t.Fatalf("second match: %+v %v (want game %d via title)", r2, err, r1.GameID)
 	}
-	r3, err := MatchProduct(ctx, q, product(t, conn, other))
+	r3, err := matchProduct(ctx, q, product(t, conn, other), time.Now())
 	if err != nil || r3.Source != SourceNew || r3.GameID == r1.GameID {
 		t.Fatalf("sequel must not match: %+v %v", r3, err)
 	}
@@ -100,8 +100,8 @@ func TestMatchProductBackfillsMissingArtwork(t *testing.T) {
 	q := sqlc.New(conn)
 	a := addProduct(t, conn, "gog", "1", "Hades", "", false)
 	b := addProduct(t, conn, "steam", "2", "Hades", "https://cdn.example.com/hades.jpg", false)
-	r, _ := MatchProduct(ctx, q, product(t, conn, a))
-	if _, err := MatchProduct(ctx, q, product(t, conn, b)); err != nil {
+	r, _ := matchProduct(ctx, q, product(t, conn, a), time.Now())
+	if _, err := matchProduct(ctx, q, product(t, conn, b), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	var cover sql.NullString
@@ -118,7 +118,7 @@ func TestMatchProductNeverTouchesLockedProducts(t *testing.T) {
 	conn := dbtest.Open(t)
 	q := sqlc.New(conn)
 	id := addProduct(t, conn, "steam", "1", "Portal", "", true)
-	res, err := MatchProduct(ctx, q, product(t, conn, id))
+	res, err := matchProduct(ctx, q, product(t, conn, id), time.Now())
 	if err != nil || !res.Skipped {
 		t.Fatalf("locked product: %+v %v", res, err)
 	}
@@ -132,7 +132,7 @@ func TestMatchProductNeverTouchesLockedProducts(t *testing.T) {
 	// A locked product that already has a (manual) game keeps it, even
 	// though an exact title match exists elsewhere.
 	manual := addProduct(t, conn, "steam", "2", "Portal 2", "", false)
-	if _, err := MatchProduct(ctx, q, product(t, conn, manual)); err != nil {
+	if _, err := matchProduct(ctx, q, product(t, conn, manual), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := conn.Exec(`INSERT INTO games (title, sort_title, normalized_title, created_at) VALUES ('Custom', 'Custom', 'custom', 1)`); err != nil {
@@ -142,7 +142,7 @@ func TestMatchProductNeverTouchesLockedProducts(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := product(t, conn, manual)
-	res, err = MatchProduct(ctx, q, before)
+	res, err = matchProduct(ctx, q, before, time.Now())
 	if err != nil || !res.Skipped || res.GameID != before.GameID.Int64 {
 		t.Fatalf("manual product: %+v %v", res, err)
 	}
@@ -192,8 +192,8 @@ func TestSymbolOnlyTitlesStaySeparate(t *testing.T) {
 	q := sqlc.New(conn)
 	a := addProduct(t, conn, "steam", "1", "???", "", false)
 	b := addProduct(t, conn, "steam", "2", "!!!", "", false)
-	ra, _ := MatchProduct(ctx, q, product(t, conn, a))
-	rb, _ := MatchProduct(ctx, q, product(t, conn, b))
+	ra, _ := matchProduct(ctx, q, product(t, conn, a), time.Now())
+	rb, _ := matchProduct(ctx, q, product(t, conn, b), time.Now())
 	if ra.GameID == rb.GameID {
 		t.Error("products with no comparable title must not merge")
 	}
