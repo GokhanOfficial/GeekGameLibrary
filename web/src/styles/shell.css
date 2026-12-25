@@ -138,7 +138,8 @@
 .rbtn .dots {
   display: flex;
   gap: 2px;
-  margin-top: -2px;
+  /* Clear of the 5.5px ring around the selected button above. */
+  margin: 3px 0 -3px;
   height: 6px;
 }
 .rbtn .dots i {

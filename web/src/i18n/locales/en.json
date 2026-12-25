@@ -117,7 +117,11 @@
   },
   "card": {
     "mine": "You own it",
-    "labelMine": "{{title}}, you own it"
+    "labelMine": "{{title}}, you own it",
+    "playtime": "Your playtime",
+    "groupPlaytime": "Group playtime",
+    "lastPlayed": "Last played",
+    "groupLastPlayed": "Group last played"
   },
   "detail": {
     "loading": "Loading",

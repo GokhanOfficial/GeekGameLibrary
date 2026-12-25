@@ -370,6 +370,13 @@ export function GameGrid({
 
   return (
     <>
+    {list && games.length > 0 && (
+      // Each row repeats these for screen readers.
+      <div className="row-head" aria-hidden="true">
+        <span>{t(group ? 'card.groupPlaytime' : 'card.playtime')}</span>
+        <span>{t(group ? 'card.groupLastPlayed' : 'card.lastPlayed')}</span>
+      </div>
+    )}
     <div
       className="wall"
       ref={wallRef}
@@ -436,7 +443,7 @@ export function GameGrid({
           >
             {games.slice(item.start, item.end).map((g) =>
               list ? (
-                <GameRow key={g.id} game={g} members={members} selected={g.id === selectedId} tabbable={g.id === tabbableId} panelId={PANEL_ID} />
+                <GameRow key={g.id} game={g} members={members} group={group} selected={g.id === selectedId} tabbable={g.id === tabbableId} panelId={PANEL_ID} />
               ) : (
                 <GameCard key={g.id} game={g} members={members} group={group} selected={g.id === selectedId} tabbable={g.id === tabbableId} panelId={PANEL_ID} />
               ),
