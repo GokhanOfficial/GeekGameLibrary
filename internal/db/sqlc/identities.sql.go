@@ -61,41 +61,10 @@ WHERE oi.email != '' AND LOWER(oi.email) = LOWER(?1) AND u.kratos_id IS NULL
 LIMIT 2
 `
 
-func (q *Queries) ListUnlinkedUsersByLegacyEmail(ctx context.Context, email string) ([]int64, error) {
-	rows, err := q.db.QueryContext(ctx, listUnlinkedUsersByLegacyEmail, email)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listUnlinkedUsersByLegacySubject = `-- name: ListUnlinkedUsersByLegacySubject :many
-SELECT DISTINCT u.id
-FROM users u
-JOIN user_oidc_identities oi ON oi.user_id = u.id
-WHERE oi.subject = ? AND u.kratos_id IS NULL
-LIMIT 2
-`
-
 // Users of the former OIDC sign-in that no Kratos identity has claimed yet.
 // Two rows are enough to notice an ambiguous match.
-func (q *Queries) ListUnlinkedUsersByLegacySubject(ctx context.Context, subject string) ([]int64, error) {
-	rows, err := q.db.QueryContext(ctx, listUnlinkedUsersByLegacySubject, subject)
+func (q *Queries) ListUnlinkedUsersByLegacyEmail(ctx context.Context, email string) ([]int64, error) {
+	rows, err := q.db.QueryContext(ctx, listUnlinkedUsersByLegacyEmail, email)
 	if err != nil {
 		return nil, err
 	}

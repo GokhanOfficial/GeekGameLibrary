@@ -96,19 +96,19 @@ func (s *Service) ResolveIdentity(ctx context.Context, id kratos.Identity) (sqlc
 func (s *Service) adoptIdentity(ctx context.Context, id kratos.Identity) (sqlc.User, error) {
 	var (
 		out    sqlc.User
-		linked string
+		linked bool
 	)
 	err := db.InTx(ctx, s.db, func(q *sqlc.Queries) error {
 		var err error
 		if out, err = q.GetUserByKratosID(ctx, kratosID(id.ID)); err == nil || !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		userID, how, err := findLegacyUser(ctx, q, id)
+		userID, err := findLegacyUser(ctx, q, id)
 		if err != nil {
 			return err
 		}
 		if userID != 0 {
-			linked = how
+			linked = true
 			n, err := q.LinkUserToKratos(ctx, sqlc.LinkUserToKratosParams{KratosID: kratosID(id.ID), ID: userID})
 			if err != nil {
 				return fmt.Errorf("link user: %w", err)
@@ -128,37 +128,26 @@ func (s *Service) adoptIdentity(ctx context.Context, id kratos.Identity) (sqlc.U
 		}
 		return sqlc.User{}, err
 	}
-	if linked != "" {
-		s.log.InfoContext(ctx, "existing user linked to identity", "user_id", out.ID, "identity_id", id.ID, "matched_by", linked)
+	if linked {
+		s.log.InfoContext(ctx, "existing user linked to identity", "user_id", out.ID, "identity_id", id.ID)
 	}
 	return out, nil
 }
 
-// findLegacyUser looks for the user this identity had before Kratos: first by
-// the provider subject the operator recorded in metadata_public, then by
-// verified email. Zero means there is none.
-func findLegacyUser(ctx context.Context, q *sqlc.Queries, id kratos.Identity) (userID int64, how string, err error) {
-	if id.LegacyCasdoorID != "" {
-		ids, err := q.ListUnlinkedUsersByLegacySubject(ctx, id.LegacyCasdoorID)
-		if err != nil {
-			return 0, "", fmt.Errorf("find user by legacy id: %w", err)
-		}
-		if len(ids) > 0 {
-			userID, err = only(ids)
-			return userID, "legacy_id", err
-		}
+// findLegacyUser looks for the user this identity had before Kratos, by verified
+// email. Zero means there is none.
+func findLegacyUser(ctx context.Context, q *sqlc.Queries, id kratos.Identity) (int64, error) {
+	if !id.EmailVerified || id.Email == "" {
+		return 0, nil
 	}
-	if id.EmailVerified && id.Email != "" {
-		ids, err := q.ListUnlinkedUsersByLegacyEmail(ctx, id.Email)
-		if err != nil {
-			return 0, "", fmt.Errorf("find user by email: %w", err)
-		}
-		if len(ids) > 0 {
-			userID, err = only(ids)
-			return userID, "email", err
-		}
+	ids, err := q.ListUnlinkedUsersByLegacyEmail(ctx, id.Email)
+	if err != nil {
+		return 0, fmt.Errorf("find user by email: %w", err)
 	}
-	return 0, "", nil
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	return only(ids)
 }
 
 func only(ids []int64) (int64, error) {

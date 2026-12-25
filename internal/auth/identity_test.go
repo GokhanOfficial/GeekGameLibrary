@@ -46,8 +46,8 @@ func TestAdminPolicyFailsClosed(t *testing.T) {
 
 func TestLegacyUserIsLinkedOnceWithItsData(t *testing.T) {
 	for name, id := range map[string]kratos.Identity{
-		"by legacy id": {ID: "k-1", LegacyCasdoorID: "legacy-1", Email: "new-address@example.com", Username: "whatever"},
-		"by email":     {ID: "k-1", Email: "ALICE@example.com", EmailVerified: true, Username: "whatever"},
+		"same case":    {ID: "k-1", Email: "alice@example.com", EmailVerified: true, Username: "whatever"},
+		"another case": {ID: "k-1", Email: "ALICE@example.com", EmailVerified: true, Username: "whatever"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
@@ -63,7 +63,7 @@ func TestLegacyUserIsLinkedOnceWithItsData(t *testing.T) {
 				t.Fatalf("resolved = %+v %v, want user %d", u, err, alice)
 			}
 			// Later visits find the link itself, whatever the traits say by then.
-			again, err := f.svc.ResolveIdentity(ctx, kratos.Identity{ID: "k-1", Email: "bob@example.com", EmailVerified: true, LegacyCasdoorID: "legacy-2"})
+			again, err := f.svc.ResolveIdentity(ctx, kratos.Identity{ID: "k-1", Email: "bob@example.com", EmailVerified: true})
 			if err != nil || again.ID != alice {
 				t.Fatalf("second visit = %+v %v", again, err)
 			}
@@ -83,16 +83,6 @@ func TestLegacyUserIsLinkedOnceWithItsData(t *testing.T) {
 	}
 }
 
-func TestLegacyIDWinsOverEmail(t *testing.T) {
-	f := newFixture(t)
-	f.addLegacyUser(t, "bob", RoleUser, "legacy-2", "shared@example.com")
-	alice := f.addLegacyUser(t, "alice", RoleUser, "legacy-1", "old@example.com")
-	u, err := f.svc.ResolveIdentity(context.Background(), kratos.Identity{ID: "k", LegacyCasdoorID: "legacy-1", Email: "shared@example.com", EmailVerified: true})
-	if err != nil || u.ID != alice {
-		t.Fatalf("resolved = %+v %v", u, err)
-	}
-}
-
 func TestUnprovenMatchesAreNotLinked(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
@@ -102,8 +92,7 @@ func TestUnprovenMatchesAreNotLinked(t *testing.T) {
 		"unverified email":    {ID: "k-1", Email: "alice@example.com", Username: "alice"},
 		"same username":       {ID: "k-2", Email: "eve@example.com", EmailVerified: true, Username: "alice"},
 		"empty email":         {ID: "k-3", EmailVerified: true, Username: "nomail"},
-		"unknown legacy id":   {ID: "k-4", LegacyCasdoorID: "legacy-9"},
-		"legacy id as a name": {ID: "k-5", Username: "legacy-1"},
+		"old subject as name": {ID: "k-4", Username: "legacy-1"},
 	} {
 		before := f.countUsers(t)
 		u, err := f.svc.ResolveIdentity(ctx, id)
@@ -151,7 +140,7 @@ func TestParallelFirstRequestsCreateOneUser(t *testing.T) {
 		wg.Go(func() {
 			id := kratos.Identity{ID: "k-new", Username: "newbie"}
 			if i%2 == 0 {
-				id = kratos.Identity{ID: "k-alice", LegacyCasdoorID: "legacy-1"}
+				id = kratos.Identity{ID: "k-alice", Email: "alice@example.com", EmailVerified: true}
 			}
 			u, err := f.svc.ResolveIdentity(context.Background(), id)
 			if err != nil || (u.ID == alice) != (i%2 == 0) {
@@ -191,8 +180,8 @@ func TestStoredRoleFollowsTheIdentity(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
 	// An admin of the old version is no admin until the identity says so.
-	uid := f.addLegacyUser(t, "alice", RoleAdmin, "legacy-1", "")
-	id := kratos.Identity{ID: "k", LegacyCasdoorID: "legacy-1"}
+	uid := f.addLegacyUser(t, "alice", RoleAdmin, "legacy-1", "alice@example.com")
+	id := kratos.Identity{ID: "k", Email: "alice@example.com", EmailVerified: true}
 	for _, role := range []string{"", "admin", "user"} {
 		id.Role = role
 		want := RoleUser

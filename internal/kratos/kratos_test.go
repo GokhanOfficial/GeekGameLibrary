@@ -21,11 +21,11 @@ func TestWhoamiReadsTheIdentity(t *testing.T) {
 	c := kratos.NewClient(k.URL+"/", nil)
 	id := k.AddIdentity(kratostest.Identity{
 		Username: "ada", Name: "Ada L", Email: "Ada@Example.com", Verified: true,
-		Metadata: map[string]any{"role": "admin", "legacy_casdoor_id": "legacy-1"},
+		Metadata: map[string]any{"role": "admin"},
 	})
 	cookie := k.SignIn(id)
 	s, err := c.Whoami(context.Background(), cookie)
-	want := kratos.Identity{ID: id, Email: "Ada@Example.com", Username: "ada", Name: "Ada L", EmailVerified: true, Role: "admin", LegacyCasdoorID: "legacy-1"}
+	want := kratos.Identity{ID: id, Email: "Ada@Example.com", Username: "ada", Name: "Ada L", EmailVerified: true, Role: "admin"}
 	if err != nil || s.Identity != want || s.ID == "" || s.ExpiresAt.IsZero() {
 		t.Fatalf("Whoami = %+v %v, want identity %+v", s, err, want)
 	}
