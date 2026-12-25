@@ -55,10 +55,8 @@ type Identity struct {
 	// EmailVerified is true only when Kratos lists Email as a verified address.
 	// Traits are user-editable, so an unverified email proves nothing.
 	EmailVerified bool
-	// Role and LegacyCasdoorID come from metadata_public, which only the Kratos
-	// admin API can write.
-	Role            string
-	LegacyCasdoorID string
+	// Role comes from metadata_public, which only the Kratos admin API can write.
+	Role string
 }
 
 // Client calls the Kratos public API over the internal network.
@@ -185,12 +183,10 @@ func (w whoamiResponse) session() Session {
 		}
 	}
 	var meta struct {
-		Role            looseString `json:"role"`
-		LegacyCasdoorID looseString `json:"legacy_casdoor_id"`
+		Role looseString `json:"role"`
 	}
 	if json.Unmarshal(w.Identity.MetadataPublic, &meta) == nil {
 		id.Role = string(meta.Role)
-		id.LegacyCasdoorID = strings.TrimSpace(string(meta.LegacyCasdoorID))
 	}
 	return Session{ID: w.ID, ExpiresAt: w.ExpiresAt, Identity: id}
 }

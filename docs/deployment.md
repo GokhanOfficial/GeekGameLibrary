@@ -146,10 +146,7 @@ Versions up to 0.1 kept passwords and sessions themselves, or used OIDC. The upg
 2. Set the Kratos variables, and remove `GGL_SETUP_TOKEN` and every `GGL_OIDC_*` variable. The server warns at startup about leftovers.
 3. Upgrade the image. Everyone has to sign in again.
 
-On their first sign-in, people get their existing account when one of these matches, in this order:
-
-- `metadata_public.legacy_casdoor_id` of the identity equals the subject of their former OIDC sign-in;
-- a verified email of the identity equals the email of their former OIDC sign-in, ignoring case.
+On their first sign-in, people get their existing account when a verified email of the identity equals the email of their former OIDC sign-in, ignoring case.
 
 If several accounts match, signing in is refused until you decide. Accounts that had only a local password match nothing, and must be linked **before their first sign-in**. Create the identity, look up its id, and link it:
 

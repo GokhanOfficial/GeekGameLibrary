@@ -3,13 +3,6 @@ SELECT * FROM users WHERE kratos_id = sqlc.arg(kratos_id);
 
 -- Users of the former OIDC sign-in that no Kratos identity has claimed yet.
 -- Two rows are enough to notice an ambiguous match.
--- name: ListUnlinkedUsersByLegacySubject :many
-SELECT DISTINCT u.id
-FROM users u
-JOIN user_oidc_identities oi ON oi.user_id = u.id
-WHERE oi.subject = ? AND u.kratos_id IS NULL
-LIMIT 2;
-
 -- name: ListUnlinkedUsersByLegacyEmail :many
 SELECT DISTINCT u.id
 FROM users u
