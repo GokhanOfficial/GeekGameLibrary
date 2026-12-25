@@ -75,7 +75,8 @@ export const GameRow = memo(function GameRow({
   selected,
   tabbable,
   panelId,
-}: Omit<Props, 'group'>) {
+  group,
+}: Props) {
   const { t, i18n } = useTranslation()
   const locale = i18n.resolvedLanguage ?? 'en'
   return (
@@ -95,8 +96,14 @@ export const GameRow = memo(function GameRow({
       </b>
       <span className="mut hide-m">{game.genres.join(', ')}</span>
       <OwnerStack owners={game.owners} members={members} size={24} />
-      <span className="num hide-m">{formatPlaytime(game.playtimeMinutes, t, locale) ?? '—'}</span>
-      <span className="mut num hide-m">{formatAgo(game.lastPlayedAt, t, locale)}</span>
+      <span className="num hide-m">
+        <span className="sr-only-v">{t(group ? 'card.groupPlaytime' : 'card.playtime')}: </span>
+        {formatPlaytime(game.playtimeMinutes, t, locale) ?? '—'}
+      </span>
+      <span className="mut num hide-m">
+        <span className="sr-only-v">{t(group ? 'card.groupLastPlayed' : 'card.lastPlayed')}: </span>
+        {formatAgo(game.lastPlayedAt, t, locale)}
+      </span>
     </button>
   )
 })

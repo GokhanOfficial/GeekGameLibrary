@@ -8,6 +8,7 @@ import { GameArt } from '@/components/game/GameArt'
 import { Avatar } from '@/components/member/Avatar'
 import { StoreGlyph } from '@/components/store/StoreGlyph'
 import { Button } from '@/components/ui/button'
+import { MOBILE_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { formatPlaytime } from '@/lib/format'
 import { cssVars, gameColor } from '@/lib/members'
 
@@ -34,6 +35,8 @@ export function GameDetail({ panelId, gameId, card, scope, me, members, still, a
   const detail = query.data
   const [stillOnMount] = useState(still)
   const hide = useSetHidden(gameId, scope)
+  // The art is a banner above the text on narrow screens and a tall column beside it otherwise.
+  const stacked = useMediaQuery(MOBILE_QUERY)
 
   const title = detail?.title ?? card?.title ?? ''
   const year = detail?.releaseYear ?? card?.releaseYear ?? null
@@ -113,7 +116,14 @@ export function GameDetail({ panelId, gameId, card, scope, me, members, still, a
         )}
       </div>
       <div className="p-art">
-        <GameArt gameId={gameId} title={title} kind="hero" sources={[heroUrl, coverUrl]} priority />
+        <GameArt
+          gameId={gameId}
+          title={title}
+          kind="hero"
+          sources={stacked ? [heroUrl, coverUrl] : [coverUrl, heroUrl]}
+          priority
+          whole
+        />
         <Button variant="outline" size="icon" className="p-close" aria-label={t('detail.close')} onClick={onClose}>
           <X size={18} aria-hidden="true" />
         </Button>

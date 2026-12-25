@@ -40,6 +40,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - Pages change at once on a slow connection. The next page used to wait, with the old one frozen, until all artwork had loaded.
+- The game detail panel shows its artwork whole (the cover beside the text, the banner above it on narrow screens), list view names whose playtime and last-played columns it shows, and the member dots under the selected library are no longer covered.
 - `kratos/user.sh` waits for Kratos to answer instead of a fixed two seconds, so creating an account no longer fails on a slow machine.
 - One game SteamGridDB fails on no longer keeps all others without a banner; it is tried again after six hours.
 - New games get their cover, summary and banner even while IGDB's completion times or IGDB itself are unavailable.

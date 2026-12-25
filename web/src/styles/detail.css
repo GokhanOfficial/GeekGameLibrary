@@ -200,6 +200,15 @@
   inset: 0;
   aspect-ratio: auto;
 }
+.p-art .art.whole img {
+  object-fit: contain;
+}
+.p-art .art.whole img.back {
+  object-fit: cover;
+  filter: blur(28px) brightness(0.8);
+  /* Keeps the soft edge of the blur outside the box. */
+  transform: scale(1.2);
+}
 .p-art .art.noimg .ph {
   font-size: 34px;
 }
@@ -299,7 +308,9 @@
     grid-template-columns: 1fr;
   }
   .p-art {
-    min-height: 170px;
+    aspect-ratio: 920 / 430;
+    /* A minimum height would widen the box past the panel. */
+    min-height: 0;
     order: -1;
     border-radius: var(--r-lg) var(--r-lg) 0 0;
   }

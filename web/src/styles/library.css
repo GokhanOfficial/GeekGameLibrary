@@ -570,15 +570,30 @@ select.sort {
 .list-row {
   padding-bottom: 6px;
 }
-.row {
+.row,
+.row-head {
   display: grid;
   grid-template-columns: 112px minmax(0, 2fr) minmax(0, 1.3fr) 130px 90px 90px;
   gap: 16px;
+}
+.row {
   align-items: center;
   padding: 6px 16px 6px 6px;
   border-radius: var(--r-md);
   background: var(--surface);
   text-decoration: none;
+}
+.row-head {
+  padding: 0 16px 6px 6px;
+  align-items: end;
+  color: var(--dim);
+  font-size: 12px;
+  line-height: 1.25;
+  text-align: right;
+}
+/* Only the two time columns, the last two, need a name. */
+.row-head span:first-child {
+  grid-column: 5;
 }
 .row .art {
   aspect-ratio: 460 / 215;
@@ -758,7 +773,8 @@ select.sort {
   .row {
     grid-template-columns: 92px minmax(0, 1fr) auto;
   }
-  .row .hide-m {
+  .row .hide-m,
+  .row-head {
     display: none;
   }
   .art.noimg .ph {
