@@ -1,19 +1,39 @@
-# GeekGameLibrary
+<h1><img src="web/public/favicon.svg" alt="" width="40" height="40" align="top"> GeekGameLibrary</h1>
 
 A self-hosted, invite-only web app that brings your **Steam**, **Epic Games Store**, **GOG**, and **Amazon Games** libraries into one place and lets groups of friends browse a pooled library together.
 
 GeekGameLibrary is built for **seeing** who owns what — never for sharing accounts or credentials. Store tokens are encrypted at rest and never exposed to other users.
 
-## Features (v0.1.0)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/library-dark.webp">
+  <img src="docs/images/library-light.webp" alt="A group's pooled library: a strip of recently added games above filters and a cover grid, where each cover shows which members own it and on which stores">
+</picture>
 
-- **Invite-only accounts and groups:** Sign in with a passkey or a password, with optional two-step verification, through a bundled [Ory Kratos](https://www.ory.sh/kratos/) or one you already run. Create groups of friends to pool libraries, share expiring group invite links, and switch between your personal library and any group.
-- **Four store connectors:** Link one or more accounts per store for Steam (OpenID 2.0 + Web API, with per-account API key fallback for private profiles), Epic Games Store, GOG, and Amazon Games.
-- **Unified library:** Games owned across multiple stores are deduplicated automatically (IGDB ids, then normalized titles), with cover grid and list views, search, sorting (A–Z, recently played, playtime), keyboard navigation, and a recently played strip.
-- **Pooled group view:** Filter by *I own it*, *I don't own it*, or *Everyone owns it*, as well as by store and owner. Owned games include launcher links; games you do not own show who has them and link to the store page.
-- **Per-game privacy:** Hide individual games you own from group views without removing them from your personal library.
-- **Safe syncing:** Automatic periodic sync (every 12 hours by default) plus manual sync with a 5-minute cooldown. Failed or empty fetches never delete existing ownership data.
-- **Admin panel:** Manage users, instance and group invites, runtime settings, a system-wide sync health overview, and game matching (search, merge, split).
-- **UI & localization:** English and Turkish interface, light/dark/system themes, and responsive mobile layout.
+<sub>All screenshots show invented games and people.</sub>
+
+## Features
+
+- **One library from four stores:** Link one or more accounts per store. Games owned on several stores appear once, with a cover grid or list, search, sorting (A–Z, recently played, playtime), keyboard navigation and a recently added strip.
+- **Group view:** Filter by *I own it*, *I don't own it* or *Everyone owns it*, and by store or member. Games you own get launcher links; for the others you see who has them and a link to the store page.
+- **Game details:** Who owns a game and on which store, playtime where the store reports it, and completion time estimates from IGDB when available.
+- **Free games:** Current free-to-keep giveaways from Epic Games Store and Amazon Luna (Prime), and from IsThereAnyDeal with an API key, marked with what you or your group already own.
+- **Invite-only accounts and groups:** Sign in with a passkey or a password, with optional two-step verification, through a bundled [Ory Kratos](https://www.ory.sh/kratos/) or one you already run.
+- **Per-game privacy:** Hide games you own from group views without removing them from your own library.
+- **Safe syncing:** Automatic sync (every 12 hours by default) plus manual sync with a 5-minute cooldown. Failed or empty fetches never delete existing ownership data.
+- **Admin panel:** Users, invites, runtime settings, sync health and game matching (search, merge, split).
+- **Interface:** English and Turkish, light, dark and system themes, and a layout for phones.
+
+## Screenshots
+
+| Game details | What the others have |
+| :---: | :---: |
+| <img src="docs/images/game-detail.webp" alt="Detail panel of one game with time to beat, the three members who own it with their store and playtime, store page links and the hide switch"> | <img src="docs/images/filter-not-owned.webp" alt="List view filtered to games the signed-in user does not own, showing genre, owners, playtime and last played"> |
+| Time to beat, owners, playtime and launch button | List view filtered to *I don't own it* |
+
+| Free games | Phone: library | Phone: game details |
+| :---: | :---: | :---: |
+| <img src="docs/images/free-games.webp" alt="Free games page with cards showing time left, store, who in the group owns each game and a claim button" width="420"> | <img src="docs/images/phone-library.webp" alt="The group library on a phone, with a bottom navigation bar" width="180"> | <img src="docs/images/phone-game-detail.webp" alt="Game details on a phone, with the banner on top and the navigation bar below" width="180"> |
+| Giveaways and who already has them | Cover grid | Banner, time to beat and owners |
 
 ## How it works
 
@@ -21,7 +41,7 @@ GeekGameLibrary ships as a **single static Go binary** (`CGO_ENABLED=0`) with th
 
 - **Sign-in by Ory Kratos:** Kratos keeps passwords, passkeys and sessions; GeekGameLibrary stores none of them. The bundled Kratos is one small container with its own SQLite file, reached only through the app under `/_auth/`. The sign-in form is part of the app, so nobody is ever redirected.
 - **Encryption at rest:** Store refresh tokens, per-account Steam API keys, and in-flight link state are encrypted with AES-256-GCM using a subkey derived via HKDF-SHA256 from `GGL_MASTER_KEY`.
-- **Signed image proxy:** Artwork is never saved to disk. The server rewrites image URLs to HMAC-signed `/img/...` URLs, fetches only from an allowlist of store and IGDB CDN hosts with size and timeout caps, and sends immutable cache headers.
+- **Signed image proxy:** Artwork is never saved to disk. The server rewrites image URLs to HMAC-signed `/img/...` URLs, fetches only from an allowlist of store, IGDB, SteamGridDB and IsThereAnyDeal CDN hosts with size and timeout caps, and sends immutable cache headers.
 - **Cross-store matching:** With IGDB credentials, store products are matched onto canonical games through IGDB's store ids, and covers, genres and descriptions come from IGDB. Without them, or when IGDB does not know a product, matching falls back to normalized titles. Admins can merge and split games by hand; manual decisions are never overwritten.
 
 ## Quick start (Docker Compose)

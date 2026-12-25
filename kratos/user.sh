@@ -23,12 +23,20 @@ fail() {
 # The body goes over a pipe, so a password never shows up in the process list.
 api() {
   length=$(printf %s "${3-}" | wc -c)
-  # nc hangs up as soon as its input ends, so keep the input open for the answer.
-  reply=$({
+  # nc hangs up as soon as its input ends, which cancels a request still being
+  # worked on, so keep the input open until the answer starts. nc gives up on a
+  # silent Kratos after about a minute, which ends the wait too.
+  answer=$(mktemp)
+  {
     printf '%s %s HTTP/1.0\r\nHost: 127.0.0.1\r\nAccept: application/json\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n%s' \
       "$1" "$2" "$length" "${3-}"
-    sleep 2
-  } | nc -w 10 127.0.0.1 4434 | tr -d '\r')
+    until [ -s "$answer" ]; do sleep 0.1; done
+  } | {
+    nc -w 30 127.0.0.1 4434 >>"$answer" || true
+    echo >>"$answer" # ends the wait if there was no answer
+  }
+  reply=$(tr -d '\r' <"$answer")
+  rm -f "$answer"
   status=$(printf '%s\n' "$reply" | sed -n '1s/^HTTP[^ ]* \([0-9]*\).*/\1/p')
   body=$(printf '%s\n' "$reply" | sed '1,/^$/d')
   case $status in
