@@ -1,6 +1,6 @@
 import { Link } from '@tanstack/react-router'
 import { Search } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useMe } from '@/api/queries'
 import { Mark } from '@/components/brand/Mark'
@@ -16,19 +16,31 @@ export function TopBar({ query, onQueryChange }: Props) {
   const inputRef = useRef<HTMLInputElement>(null)
   const [value, setValue] = useState(query)
 
-  // Follow external changes (navigation, cleared filters).
+  // Follow external changes (navigation, cleared filters), but not our own coming back:
+  // the text may have grown since, and a trailing space is not part of the query.
   const [seen, setSeen] = useState(query)
+  const [sent, setSent] = useState<string[]>([])
   if (seen !== query) {
     setSeen(query)
-    setValue(query)
+    const own = sent.indexOf(query)
+    if (own < 0) setValue(query)
+    setSent(own < 0 ? [] : sent.slice(own + 1))
   }
+  const send = useCallback(
+    (next: string) => {
+      setSent((list) => [...list, next])
+      onQueryChange(next)
+    },
+    [onQueryChange],
+  )
 
   // Debounce URL updates (and with them library requests) while typing.
   useEffect(() => {
-    if (value === query) return
-    const timer = window.setTimeout(() => onQueryChange(value.trim()), 200)
+    const next = value.trim()
+    if (next === query) return
+    const timer = window.setTimeout(() => send(next), 200)
     return () => window.clearTimeout(timer)
-  }, [value, query, onQueryChange])
+  }, [value, query, send])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -70,7 +82,7 @@ export function TopBar({ query, onQueryChange }: Props) {
               if (e.key === 'Escape' && value) {
                 e.stopPropagation()
                 setValue('')
-                onQueryChange('')
+                if (query) send('')
               }
             }}
           />

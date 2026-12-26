@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { cancelUnfinishedImage } from '@/lib/images'
+import { queuedImage, urgentImage } from '@/lib/images'
 import { cssVars, gameColor } from '@/lib/members'
 
 type Props = {
@@ -9,7 +9,7 @@ type Props = {
   /** Candidate sources in order of preference; null entries are skipped. */
   sources: (string | null)[]
   className?: string
-  /** Load right away at high priority (the open detail's banner); tiles stay lazy. */
+  /** Load right away at high priority (the open detail's banner); tiles wait for their turn. */
   priority?: boolean
   /** Show the image uncropped, over a blurred copy that fills the rest of the box. */
   whole?: boolean
@@ -35,14 +35,13 @@ function ArtInner({ gameId, title, kind, list, className, priority, whole }: Inn
     .join(' ')
   return (
     <span className={classes} style={cssVars({ '--gc': gameColor(gameId) })}>
-      {src && whole && <img key={`back ${src}`} ref={cancelUnfinishedImage} className="back" src={src} alt="" decoding="async" />}
+      {src && whole && <img key={`back ${src}`} ref={urgentImage} className="back" src={src} alt="" decoding="async" />}
       {src && (
         <img
           key={src}
-          ref={cancelUnfinishedImage}
+          ref={priority ? urgentImage : queuedImage}
           src={src}
           alt=""
-          loading={priority ? 'eager' : 'lazy'}
           fetchPriority={priority ? 'high' : 'low'}
           decoding="async"
           onError={() => setFailed((n) => n + 1)}
