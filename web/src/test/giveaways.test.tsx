@@ -90,6 +90,19 @@ describe('free games across a switch', () => {
     expect(screen.queryByText(LATE)).toBeNull()
   })
 
+  it('shows the waiting notice as soon as the switch passes without waiting for the 30s tick', async () => {
+    vi.setSystemTime(SWITCH - 11_000)
+    await open(() => (Date.now() < SWITCH ? before : waiting))
+    expect(card('Old Game')).toBeInTheDocument()
+    expect(screen.queryByText(LATE)).toBeNull()
+
+    // Right after the switch (and still ~19s before the 30s interval tick):
+    // expired card is gone and the waiting notice is already shown instead of generic empty text.
+    await advance(11_050)
+    expect(card('Old Game')).toBeNull()
+    expect(screen.getByText(LATE)).toBeInTheDocument()
+  })
+
   it('catches up when the tab is shown again', async () => {
     const page = await open(() => (Date.now() < SWITCH ? before : after))
     act(() => focusManager.setFocused(false))

@@ -75,7 +75,8 @@ export function FreePage() {
     const switches = (data?.sources ?? []).map((s) => (s.nextSwitchAt ? new Date(s.nextSwitchAt * 1000).toISOString() : null))
     return [...deadlinesOf(data?.giveaways ?? []), ...switches]
   }, [data])
-  const now = useNow(deadlines, 30_000)
+  // Never let the rendered clock lag behind a freshly received server response.
+  const now = Math.max(useNow(deadlines, 30_000), query.dataUpdatedAt)
   const late = data?.configured === true && isOfferLate(data, now)
   const active = useMemo(() => (data?.giveaways ?? []).filter((g) => isActive(g, now)), [data, now])
   const counts: Record<FreeFilter, number> = {
