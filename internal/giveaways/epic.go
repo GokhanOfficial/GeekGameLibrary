@@ -102,6 +102,13 @@ func (s *epicSource) Fetch(ctx context.Context) (Snapshot, error) {
 			snap.Partial = true
 			continue
 		}
+		// A null entry, or one that lacks what decides whether it is free.
+		if offer.ID == "" || offer.Title == "" || offer.Price.TotalPrice.DiscountPrice == nil {
+			snap.Partial = true
+		}
+		if offer.ID == "" {
+			continue
+		}
 		offers = append(offers, offer)
 	}
 	now := s.now()
@@ -121,25 +128,51 @@ func (s *epicSource) Fetch(ctx context.Context) (Snapshot, error) {
 	for _, offer := range offers {
 		if item, ok := offer.activeItem(now, placeholders); ok {
 			snap.Items = append(snap.Items, item)
+		} else if offer.notFree(now) {
+			snap.Ended = append(snap.Ended, offer.ID)
 		}
 		snap.Announced = append(snap.Announced, offer.announced(now)...)
 	}
 	return snap, nil
 }
 
+// notFree reports whether the entry rules out a running giveaway. Missing fields
+// prove nothing.
+func (o epicOffer) notFree(now time.Time) bool {
+	price := o.Price.TotalPrice.DiscountPrice
+	if o.Status == "INACTIVE" || (price != nil && *price != 0) {
+		return true
+	}
+	if o.Promotions.PromotionalOffers == nil {
+		return false
+	}
+	for _, group := range o.Promotions.PromotionalOffers {
+		if group.PromotionalOffers == nil {
+			return false
+		}
+		for _, promo := range group.PromotionalOffers {
+			if promo.StartDate.IsZero() || promo.EndDate.IsZero() || promo.DiscountSetting.DiscountPercentage == nil ||
+				(promo.free() && activeWindow(now, promo.StartDate, promo.EndDate)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // announced returns the starts of free promotions that are not claimable yet:
 // the upcoming ones, and running ones whose game is still a mystery. A start in
 // the past means the feed lags behind the switch.
-func (o epicOffer) announced(now time.Time) []time.Time {
+func (o epicOffer) announced(now time.Time) []announcement {
 	if !o.isGame() {
 		return nil
 	}
-	var starts []time.Time
+	var starts []announcement
 	add := func(groups []epicPromotionGroup, started bool) {
 		for _, group := range groups {
 			for _, promo := range group.PromotionalOffers {
 				if promo.free() && !promo.StartDate.IsZero() && promo.EndDate.After(now) && (started || promo.StartDate.After(now)) {
-					starts = append(starts, promo.StartDate)
+					starts = append(starts, announcement{o.ID, promo.StartDate})
 				}
 			}
 		}

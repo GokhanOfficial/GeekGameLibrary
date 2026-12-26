@@ -6,6 +6,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
 )
 
 const (
@@ -23,6 +25,8 @@ const (
 	epicWaitInterval = 2 * time.Minute
 	epicWaitLimit    = 24 * time.Hour
 	epicSwitchDelay  = 5 * time.Second
+	// epicEarlyStart is how long before the announced time the new offer may start.
+	epicEarlyStart = 5 * time.Minute
 	// epicMinGap bounds every trigger together: schedule, readers and admins.
 	epicMinGap = time.Minute
 	// epicStaleAfter is the snapshot age at which a reader triggers a refresh.
@@ -33,43 +37,53 @@ const (
 // triggers join the running or queued refresh.
 type worker struct {
 	source Source
-	wake   chan struct{}
+	wake   chan struct{} // tells a sleeping worker that next changed
 
-	mu       sync.Mutex
-	running  bool
-	last     time.Time // start of the latest attempt
-	switchAt time.Time
+	mu      sync.Mutex
+	running bool
+	asked   bool
+	last    time.Time   // start of the latest attempt
+	due     []time.Time // when to look for a new offer
 }
 
-// request asks for a refresh now and reports whether one is queued or running.
-// It never blocks.
-func (w *worker) request(now time.Time) bool {
+// request asks for a refresh and reports whether one is queued or running. It
+// never blocks. A source asked again too soon refuses, unless the caller accepts
+// a refresh that runs as soon as the source allows it.
+func (w *worker) request(now time.Time, later bool) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.running || len(w.wake) > 0 {
+	if w.running || w.asked {
 		return true
 	}
-	if w.source.Name() == sourceEpic && !w.last.IsZero() && now.Sub(w.last) < epicMinGap {
+	if !later && now.Before(w.soonest()) {
 		return false
 	}
-	w.wake <- struct{}{} // buffered, and mu is held by every sender
+	w.asked = true
+	select {
+	case w.wake <- struct{}{}:
+	default:
+	}
 	return true
+}
+
+// soonest returns when the source may be asked again. The caller holds mu.
+func (w *worker) soonest() time.Time {
+	if w.source.Name() == sourceEpic {
+		return w.last.Add(epicMinGap)
+	}
+	return w.last
 }
 
 func (w *worker) active() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.running || len(w.wake) > 0
+	return w.running || w.asked
 }
 
 func (w *worker) begin(now time.Time) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.running, w.last = true, now
-	select {
-	case <-w.wake: // served by this refresh
-	default:
-	}
+	w.running, w.asked, w.last = true, false, now
 }
 
 func (w *worker) end() {
@@ -78,17 +92,20 @@ func (w *worker) end() {
 	w.running = false
 }
 
-func (w *worker) setSwitch(at time.Time) {
+func (w *worker) setDue(due ...time.Time) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.switchAt = at
+	w.due = due
 }
 
 func (w *worker) next() time.Time {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.asked {
+		return w.soonest()
+	}
 	if w.source.Name() == sourceEpic {
-		return nextEpicCheck(w.last, w.switchAt)
+		return nextEpicCheck(w.last, w.due...)
 	}
 	return w.last.Add(catalogInterval)
 }
@@ -98,8 +115,8 @@ func waiting(switchAt, now time.Time) bool {
 	return !switchAt.IsZero() && !switchAt.After(now) && now.Before(switchAt.Add(epicWaitLimit))
 }
 
-func nextEpicCheck(last, switchAt time.Time) time.Time {
-	if waiting(switchAt, last) {
+func nextEpicCheck(last time.Time, due ...time.Time) time.Time {
+	if slices.ContainsFunc(due, func(at time.Time) bool { return waiting(at, last) }) {
 		return last.Add(epicWaitInterval)
 	}
 	day := last.UTC().Truncate(24 * time.Hour)
@@ -109,7 +126,7 @@ func nextEpicCheck(last, switchAt time.Time) time.Time {
 		next = last.Add(epicUsualInterval)
 	}
 	// A check that would fall on or after a switch moves to just after it.
-	for _, at := range []time.Time{from, switchAt} {
+	for _, at := range append([]time.Time{from}, due...) {
 		if at.After(last) && !next.Before(at) {
 			next = at.Add(epicSwitchDelay)
 		}
@@ -120,41 +137,47 @@ func nextEpicCheck(last, switchAt time.Time) time.Time {
 	return next
 }
 
-// nextSwitch returns when Epic's next offer is due: a past time while the
-// server still waits for it, or zero when the feed gives no hint.
-func nextSwitch(previous time.Time, snap Snapshot, now time.Time) time.Time {
-	if waiting(previous, now) && !slices.ContainsFunc(snap.Items, func(item Item) bool {
-		// Epic may start an offer slightly before the announced time.
-		return !item.Published.Before(previous.Add(-time.Hour))
-	}) {
-		return previous
+// nextSwitch returns the offer that is due next, or due already and still
+// awaited. Until the announced offer is there or the feed gives it another start,
+// it is remembered: a feed that merely stops listing it proves nothing. Without
+// any announcement the next offer is due when the last one ends.
+func nextSwitch(remembered announcement, listed []announcement, runs []sqlc.GiveawayRunsRow, now time.Time) announcement {
+	candidates := slices.Clone(listed)
+	if remembered.offer != "" && !slices.ContainsFunc(listed, func(a announcement) bool { return a.offer == remembered.offer }) {
+		candidates = append(candidates, remembered)
 	}
-	var next, lastExpiry time.Time
-	for _, at := range snap.Announced {
-		if waiting(at, now) {
-			return at
-		}
-		if at.After(now) {
-			next = earliest(next, at)
+	var next announcement
+	for _, a := range candidates {
+		if (a.start.After(now) || waiting(a.start, now)) && !delivered(a, runs, now) &&
+			(next.start.IsZero() || a.start.Before(next.start)) {
+			next = a
 		}
 	}
-	for _, item := range snap.Items {
-		if item.Expires != nil && item.Expires.After(lastExpiry) {
-			lastExpiry = *item.Expires
-		}
-	}
-	next = earliest(next, lastExpiry)
-	// An empty or incomplete answer does not cancel a known switch.
-	if (snap.Partial || len(snap.Items) == 0) && previous.After(now) {
-		next = earliest(next, previous)
+	if next.start.IsZero() {
+		next.start = lastEnd(runs)
 	}
 	return next
 }
 
-// earliest ignores zero times.
-func earliest(a, b time.Time) time.Time {
-	if a.IsZero() || (!b.IsZero() && b.Before(a)) {
-		return b
+// delivered reports whether an announced offer is there. The announcement is
+// often a placeholder with another ID than the game that replaces it, so once it
+// is due any offer that was not running before the switch counts.
+func delivered(a announcement, runs []sqlc.GiveawayRunsRow, now time.Time) bool {
+	return slices.ContainsFunc(runs, func(run sqlc.GiveawayRunsRow) bool {
+		if run.MissingSince.Valid {
+			return false
+		}
+		if run.ExternalID == a.offer && run.ExpiresAt.Int64 > a.start.Unix() {
+			return true
+		}
+		return !a.start.After(now) && run.PublishedAt > a.start.Add(-epicEarlyStart).Unix()
+	})
+}
+
+// lastEnd returns when the last running offer ends or ended.
+func lastEnd(runs []sqlc.GiveawayRunsRow) time.Time {
+	if len(runs) == 0 {
+		return time.Time{}
 	}
-	return a
+	return timeOf(runs[0].ExpiresAt)
 }

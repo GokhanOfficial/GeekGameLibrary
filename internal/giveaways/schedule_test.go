@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/dbtest"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/imgproxy"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/library"
 )
@@ -56,9 +57,13 @@ func (u *upstream) between(from, until time.Time) []time.Time {
 }
 
 func feedOffer(title, list string, start time.Time) string {
+	return feedRun(title, title, list, start, start.Add(24*time.Hour))
+}
+
+func feedRun(id, title, list string, start, end time.Time) string {
 	return fmt.Sprintf(`{"id":%q,"title":%q,"offerType":"OTHERS","status":"ACTIVE","productSlug":"example","price":{"totalPrice":{"discountPrice":0}},
 		"promotions":{%q:[{"promotionalOffers":[{"startDate":%q,"endDate":%q,"discountSetting":{"discountType":"PERCENTAGE","discountPercentage":0}}]}]}}`,
-		title, title, list, start.Format(time.RFC3339), start.Add(24*time.Hour).Format(time.RFC3339))
+		id, title, list, start.Format(time.RFC3339), end.Format(time.RFC3339))
 }
 
 func feed(offers ...string) string {
@@ -169,9 +174,8 @@ func TestLatePublication(t *testing.T) {
 			t.Fatalf("list after the publication: %+v", got)
 		}
 		// The short interval ends with the wait.
-		if calls := u.between(published.Add(2*time.Minute), epicSwitch.Add(time.Hour)); len(calls) != 0 && calls[1].Sub(calls[0]) != epicUsualInterval {
-			t.Fatalf("still polling fast: %v", calls)
-		}
+		sleepUntil(epicSwitch.Add(time.Hour))
+		wantEvery(t, u.between(published.Add(2*time.Minute), epicSwitch.Add(time.Hour)), epicSwitch.Add(19*time.Minute+5*time.Second), epicUsualInterval, 9)
 	})
 }
 
@@ -367,31 +371,160 @@ func TestConcurrentReadersShareOneRequest(t *testing.T) {
 	})
 }
 
+// The next game comes 13 minutes late. Whatever the feed says in between, the
+// server keeps looking for it every two minutes.
+func TestFeedCannotEndTheWait(t *testing.T) {
+	published, tomorrow := epicSwitch.Add(13*time.Minute), epicSwitch.Add(24*time.Hour)
+	long := feedRun("Long Game", "Long Game", "promotionalOffers", epicSwitch.Add(-48*time.Hour), epicSwitch.Add(28*time.Hour))
+	recent := feedRun("Recent Game", "Recent Game", "promotionalOffers", epicSwitch.Add(-30*time.Minute), epicSwitch.Add(28*time.Hour))
+	next := feedOffer("Mystery Game 2", "upcomingPromotionalOffers", epicSwitch)
+	later := feedOffer("Mystery Game 3", "upcomingPromotionalOffers", tomorrow)
+	partial := func(body string) string { return strings.Replace(body, `{"data"`, `{"errors":[{}],"data"`, 1) }
+	for _, tc := range []struct {
+		name          string
+		before, after string // the feed until and from changed
+		changed       time.Time
+		due           time.Time
+	}{
+		{"announcement dropped before the switch", feed(long, next), feed(long), epicSwitch.Add(-5 * time.Minute), epicSwitch},
+		{"announcement dropped by an empty answer", feed(long, next), feed(), epicSwitch.Add(-5 * time.Minute), epicSwitch},
+		{"announcement replaced by a later one", feed(long, next), feed(long, later), epicSwitch.Add(-5 * time.Minute), epicSwitch},
+		{"another offer started shortly before", feed(recent, next), partial(feed(recent)), epicSwitch.Add(time.Minute), epicSwitch},
+		{"another offer first seen after the switch", feed(long, next), partial(feed(long, recent)), epicSwitch.Add(time.Minute), epicSwitch},
+		// Nothing says that a game is due today, so the page must not call it late.
+		{"gap that the feed does not explain", feed(feedOffer("Old Game", "promotionalOffers", epicSwitch.Add(-24*time.Hour)), later), feed(later), epicSwitch, tomorrow},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				u := &upstream{answer: func(_ *http.Request, now time.Time) (int, string) {
+					switch {
+					case now.Before(tc.changed):
+						return 200, tc.before
+					case now.Before(published):
+						return 200, tc.after
+					}
+					return 200, newFeed()
+				}}
+				conn := scheduleDB(t)
+				svc := scheduleService(conn, epicAt(u))
+				start(t, svc)
+				sleepUntil(published)
+				wantEvery(t, u.between(epicSwitch, published), epicSwitch.Add(5*time.Second), epicWaitInterval, 7)
+				if got, _ := listAll(t, svc); got.Sources[1].NextSwitchAt == nil || *got.Sources[1].NextSwitchAt != tc.due.Unix() {
+					t.Fatalf("next switch: %+v, want %d", got.Sources[1], tc.due.Unix())
+				}
+				sleepUntil(published.Add(epicWaitInterval))
+				if got := stored(t, conn); got != "New Game" {
+					t.Fatalf("after the publication: %q", got)
+				}
+			})
+		})
+	}
+}
+
+// The new game is there on time, or was moved: the page must not call it late.
+func TestNothingToWaitFor(t *testing.T) {
+	tomorrow := epicSwitch.Add(24 * time.Hour)
+	later := feedOffer("Mystery Game 3", "upcomingPromotionalOffers", tomorrow)
+	for _, tc := range []struct {
+		name  string
+		after string
+		due   time.Time
+	}{
+		{"offer still listed as upcoming", feed(
+			feedRun("offer-2", "New Game", "promotionalOffers", epicSwitch, tomorrow),
+			feedRun("offer-2", "New Game", "upcomingPromotionalOffers", epicSwitch, tomorrow), later), tomorrow},
+		{"early offer still listed as upcoming", feed(
+			feedRun("offer-2", "New Game", "promotionalOffers", epicSwitch.Add(-time.Hour), tomorrow),
+			feedRun("offer-2", "New Game", "upcomingPromotionalOffers", epicSwitch, tomorrow), later), tomorrow},
+		{"placeholder still listed as upcoming", feed(
+			feedRun("offer-9", "New Game", "promotionalOffers", epicSwitch, tomorrow),
+			feedRun("offer-2", "Mystery Game 2", "upcomingPromotionalOffers", epicSwitch, tomorrow), later), tomorrow},
+		{"replacement started a little early", feed(
+			feedRun("offer-9", "New Game", "promotionalOffers", epicSwitch.Add(-time.Minute), tomorrow), later), tomorrow},
+		{"offer postponed", feed(
+			feedRun("offer-2", "Mystery Game 2", "upcomingPromotionalOffers", epicSwitch.Add(time.Hour), tomorrow), later), epicSwitch.Add(time.Hour)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				u := &upstream{answer: func(_ *http.Request, now time.Time) (int, string) {
+					if now.Before(epicSwitch) {
+						return 200, feed(feedOffer("Old Game", "promotionalOffers", epicSwitch.Add(-24*time.Hour)),
+							feedRun("offer-2", "Mystery Game 2", "upcomingPromotionalOffers", epicSwitch, tomorrow))
+					}
+					return 200, tc.after
+				}}
+				svc := scheduleService(scheduleDB(t), epicAt(u))
+				start(t, svc)
+				// Two answers: the second one must not bring the wait back.
+				for _, at := range []time.Duration{6 * time.Second, 6 * time.Minute} {
+					sleepUntil(epicSwitch.Add(at))
+					if got, _ := listAll(t, svc); got.Sources[1].NextSwitchAt == nil || *got.Sources[1].NextSwitchAt != tc.due.Unix() {
+						t.Fatalf("next switch %v after the start: %+v, want %d", at, got.Sources[1], tc.due.Unix())
+					}
+				}
+				if len(u.between(epicSwitch, epicSwitch.Add(6*time.Minute))) < 2 {
+					t.Fatal("no second answer")
+				}
+			})
+		})
+	}
+}
+
+// An admin who asks right after a refresh gets another one as soon as the
+// minimum interval allows it.
+func TestManualRefreshRightAfterAnother(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		u := &upstream{answer: func(*http.Request, time.Time) (int, string) { return 200, oldFeed() }}
+		svc := scheduleService(scheduleDB(t), epicAt(u))
+		begin := time.Now()
+		start(t, svc)
+		sleepUntil(begin.Add(10 * time.Second))
+		if !svc.Queue() {
+			t.Fatal("the refresh was refused")
+		}
+		if svc.Queue() {
+			t.Fatal("the manual cooldown was ignored")
+		}
+		if got, _ := listAll(t, svc); !got.Refreshing {
+			t.Fatal("the queued refresh is not reported")
+		}
+		sleepUntil(begin.Add(5 * time.Minute))
+		wantEvery(t, u.between(begin, begin.Add(20*time.Minute)), begin, epicMinGap, 2)
+		if got, _ := listAll(t, svc); got.Refreshing {
+			t.Fatal("still reported as queued")
+		}
+	})
+}
+
 func TestNextSwitch(t *testing.T) {
 	now := epicSwitch.Add(10 * time.Minute)
 	at := func(d time.Duration) time.Time { return epicSwitch.Add(d) }
-	running := func(from, until time.Duration) Item {
-		end := at(until)
-		return Item{Published: at(from), Expires: &end}
+	run := func(id string, from, until time.Duration) sqlc.GiveawayRunsRow {
+		return sqlc.GiveawayRunsRow{ExternalID: id, PublishedAt: at(from).Unix(), ExpiresAt: unixTime(at(until))}
 	}
+	pulled := run("x", 0, 24*time.Hour)
+	pulled.MissingSince = unixTime(now)
+	type runs = []sqlc.GiveawayRunsRow
+	type list = []announcement
 	for _, tc := range []struct {
-		name     string
-		previous time.Time
-		snap     Snapshot
-		want     time.Time
+		name       string
+		remembered announcement
+		listed     list
+		runs       runs
+		want       announcement
 	}{
-		{"nothing known", time.Time{}, Snapshot{}, time.Time{}},
-		{"announced start", time.Time{}, Snapshot{Items: []Item{running(0, 48*time.Hour)}, Announced: []time.Time{at(24 * time.Hour)}}, at(24 * time.Hour)},
-		{"last expiry", time.Time{}, Snapshot{Items: []Item{running(0, 24*time.Hour), running(0, 48*time.Hour)}}, at(48 * time.Hour)},
-		{"announced start already passed", time.Time{}, Snapshot{Announced: []time.Time{at(0)}}, at(0)},
-		{"a longer offer is not the new one", at(0), Snapshot{Items: []Item{running(-72*time.Hour, 96*time.Hour)}, Announced: []time.Time{at(24 * time.Hour)}}, at(0)},
-		{"new offer arrived", at(0), Snapshot{Items: []Item{running(0, 24*time.Hour)}}, at(24 * time.Hour)},
-		{"given up after a day", at(-24 * time.Hour), Snapshot{}, time.Time{}},
-		{"empty answer keeps the announcement", at(time.Hour), Snapshot{}, at(time.Hour)},
-		{"partial answer keeps the announcement", at(time.Hour), Snapshot{Partial: true, Items: []Item{running(0, 24*time.Hour)}}, at(time.Hour)},
-		{"complete answer moves the announcement", at(time.Hour), Snapshot{Items: []Item{running(0, 24*time.Hour)}}, at(24 * time.Hour)},
+		{name: "nothing known"},
+		{"last end", announcement{}, nil, runs{run("x", 0, 48*time.Hour), run("y", 0, 24*time.Hour)}, announcement{"", at(48 * time.Hour)}},
+		{"announcement before the last end", announcement{}, list{{"b", at(24 * time.Hour)}}, runs{run("x", 0, 48*time.Hour)}, announcement{"b", at(24 * time.Hour)}},
+		{"overdue announcement", announcement{}, list{{"b", at(0)}}, nil, announcement{"b", at(0)}},
+		{"given up after a day", announcement{"b", at(-24 * time.Hour)}, nil, nil, announcement{}},
+		{"placeholder renamed", announcement{"p", at(time.Hour)}, list{{"b", at(time.Hour)}}, nil, announcement{"b", at(time.Hour)}},
+		{"moved to an earlier time", announcement{"b", at(3 * time.Hour)}, list{{"b", at(2 * time.Hour)}}, nil, announcement{"b", at(2 * time.Hour)}},
+		{"new offer pulled again", announcement{"b", at(0)}, nil, runs{pulled}, announcement{"b", at(0)}},
+		{"same offer given away before", announcement{"b", at(0)}, nil, runs{run("b", -72*time.Hour, -48*time.Hour)}, announcement{"b", at(0)}},
 	} {
-		if got := nextSwitch(tc.previous, tc.snap, now); !got.Equal(tc.want) {
+		if got := nextSwitch(tc.remembered, tc.listed, tc.runs, now); got.offer != tc.want.offer || !got.start.Equal(tc.want.start) {
 			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
 		}
 	}
@@ -429,9 +562,26 @@ func TestPartialEpicAnswer(t *testing.T) {
 	if got := visible(); got != "Extra Game,New Game" {
 		t.Fatalf("answer with an unreadable offer: %q", got)
 	}
-	body = feed(extra)
-	if got := visible(); got != "Extra Game" {
-		t.Fatalf("complete answer: %q", got)
+	regular := func(price string) string {
+		return strings.Replace(feedOffer("New Game", "promotionalOffers", epicSwitch), `"discountPrice":0`, `"discountPrice":`+price, 1)
+	}
+	noPromotion := `{"id":"New Game","title":"New Game","price":{"totalPrice":{"discountPrice":0}},"promotions":{"promotionalOffers":[]}}`
+	for _, tc := range []struct{ name, body, want string }{
+		{"null entry", feed("null", extra), "Extra Game,New Game"},
+		{"entry without a price", feed(regular("null"), extra), "Extra Game,New Game"},
+		{"entry without promotion data", feed("null", `{"id":"New Game","title":"New Game","price":{"totalPrice":{"discountPrice":0}},"promotions":null}`), "Extra Game,New Game"},
+		{"regular price in a partial answer", feed("null", regular("1999"), extra), "Extra Game"},
+		{"complete answer again", newFeed(), "New Game"},
+		{"ended promotion in a partial answer", feed("null", noPromotion, extra), "Extra Game"},
+		{"complete answer with another offer", newFeed(), "New Game"},
+		{"regular price and no other offer", feed("null", regular("1999")), ""},
+		{"the offer is back", newFeed(), "New Game"},
+		{"complete answer without it", feed(extra), "Extra Game"},
+	} {
+		body = tc.body
+		if got := visible(); got != tc.want {
+			t.Fatalf("%s: %q, want %q", tc.name, got, tc.want)
+		}
 	}
 	body = `{"errors":[{"message":"down"}],"data":{"Catalog":{"searchStore":null}}}`
 	if err := svc.refreshAll(t.Context()); err == nil {

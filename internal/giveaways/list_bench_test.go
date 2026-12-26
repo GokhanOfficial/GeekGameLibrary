@@ -75,7 +75,7 @@ func BenchmarkGiveawaysList(b *testing.B) {
 		}
 		items = append(items, Item{Title: title, ExternalID: fmt.Sprint(i), URL: "https://example.com/claim", RedeemStore: "epic", Published: now, Games: []ItemGame{{Title: title, IDs: productIDs{"epic": {fmt.Sprintf("example:%d", i)}}}}})
 	}
-	if err := svc.apply(ctx, sourceEpic, Snapshot{Items: items}, time.Time{}, now); err != nil {
+	if _, err := svc.apply(ctx, sourceEpic, Snapshot{Items: items}, now); err != nil {
 		b.Fatal(err)
 	}
 	if _, err := setup.Exec("UPDATE giveaway_games SET game_id=NULL"); err != nil {

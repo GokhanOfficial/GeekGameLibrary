@@ -141,7 +141,7 @@ func (s *Service) refreshOnRead(sources []SourceStatus) bool {
 	if fresh && (epic.NextSwitchAt == nil || *epic.NextSwitchAt > now.Unix()) {
 		return false
 	}
-	return s.workers[sourceEpic].request(now)
+	return s.workers[sourceEpic].request(now, false)
 }
 
 func (s *Service) snapshot(ctx context.Context, mature bool, out *Response) ([]sqlc.Giveaway, []sqlc.GiveawayGame, error) {

@@ -27,12 +27,20 @@ const (
 // Snapshot is one answer of a source.
 type Snapshot struct {
 	Items []Item
-	// Announced holds the start times of offers the source lists but does not
-	// give away yet, including times that already passed.
-	Announced []time.Time
+	// Announced holds the offers the source lists but does not give away yet,
+	// including ones whose start already passed.
+	Announced []announcement
+	// Ended holds the external IDs of listed offers that are certainly not free
+	// now, as opposed to unreadable or absent ones.
+	Ended []string
 	// Partial means some entries were unreadable, so an absent giveaway may
 	// still be running.
 	Partial bool
+}
+
+type announcement struct {
+	offer string
+	start time.Time
 }
 
 // Source supplies snapshots of normalized giveaways.

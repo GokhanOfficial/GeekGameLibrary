@@ -302,7 +302,7 @@ All admin routes need the admin role (`403 forbidden` otherwise).
 | GET | `/admin/invites` | `{invites}`; `?kind=instance` (default, as before), `group` or `all`; other values `400 invite_kind_invalid`. Group invites show their group |
 | POST | `/admin/invites` | instance invite `{maxUses, expiresInHours}`; 201 `{url, invite}` once |
 | DELETE | `/admin/invites/{id}` | revokes any invite, instance or group; idempotent; 204; unknown id `404 not_found` |
-| POST | `/admin/giveaways/refresh` | CSRF required. Returns `200 {configured, queued}` immediately. `queued` is false when all sources are disabled, a manual request is pending, or the five-minute manual cooldown is active. |
+| POST | `/admin/giveaways/refresh` | CSRF required. Returns `200 {configured, queued}` immediately. `queued` is false when all sources are disabled or the five-minute manual cooldown is active. A queued Epic refresh starts at least a minute after the previous one. |
 | GET | `/admin/settings` | `{[key]: {value, locked, source}}`; `source` is `env`, `file`, `db` or `default` |
 | PATCH | `/admin/settings` | `{[key]: value \| null}`; null resets to the default; unknown key `unknown_setting` 400, invalid value `setting_invalid` 400, env-set or env-only key `setting_locked` 409; all-or-nothing |
 

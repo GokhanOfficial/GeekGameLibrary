@@ -95,7 +95,7 @@ func (s *Service) Queue() bool {
 	s.nextManual = now.Add(manualInterval)
 	for _, name := range sourceOrder {
 		if s.sourceEnabled(name) {
-			s.workers[name].request(now)
+			s.workers[name].request(now, true)
 		}
 	}
 	return true
@@ -127,15 +127,24 @@ func (s *Service) runSource(ctx context.Context, w *worker) {
 			logged = err.Error()
 			s.log.WarnContext(ctx, "giveaways: refresh failed", "err", err)
 		}
+		if !s.sleep(ctx, w) {
+			return
+		}
+	}
+}
+
+// sleep waits for the worker's next refresh and reports false when ctx ends.
+func (s *Service) sleep(ctx context.Context, w *worker) bool {
+	for {
 		timer := time.NewTimer(w.next().Sub(s.now()))
 		select {
 		case <-ctx.Done():
+			timer.Stop()
+			return false
 		case <-timer.C:
+			return ctx.Err() == nil
 		case <-w.wake:
-		}
-		timer.Stop()
-		if ctx.Err() != nil {
-			return
+			timer.Stop()
 		}
 	}
 }
@@ -166,17 +175,15 @@ func (s *Service) refresh(ctx context.Context, w *worker) error {
 
 func (s *Service) refreshSource(ctx context.Context, w *worker) (code string, failed bool) {
 	name := w.source.Name()
-	// Read the awaited switch first: a failed fetch right after a restart must
-	// keep waiting for it.
-	stored, err := s.q.GiveawayNextSwitch(ctx, name)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return "storage", true
+	if name == sourceEpic {
+		// Read the awaited switch first: a failed fetch right after a restart
+		// must keep waiting for it.
+		awaited, runs, err := awaitedSwitch(ctx, s.q, name)
+		if err != nil {
+			return "storage", true
+		}
+		w.setDue(awaited.start, lastEnd(runs))
 	}
-	var switchAt time.Time
-	if stored.Valid {
-		switchAt = time.Unix(stored.Int64, 0)
-	}
-	w.setSwitch(switchAt)
 
 	snap, err := w.source.Fetch(ctx)
 	switch {
@@ -193,34 +200,67 @@ func (s *Service) refreshSource(ctx context.Context, w *worker) (code string, fa
 		}
 	}
 	snap.Items = valid
-	now := s.now()
-	if name == sourceEpic {
-		switchAt = nextSwitch(switchAt, snap, now)
-	}
-	if len(valid) == 0 {
-		err = s.q.GiveawaySetNextSwitch(ctx, sqlc.GiveawaySetNextSwitchParams{Source: name, NextSwitchAt: optionalTime(switchAt)})
-	} else {
-		err = s.apply(ctx, name, snap, switchAt, now)
-	}
+	due, err := s.apply(ctx, name, snap, s.now())
 	if err != nil {
 		s.log.WarnContext(ctx, "giveaways: snapshot write failed", "source", name, "err", err)
 		return "storage", true
 	}
-	w.setSwitch(switchAt)
+	w.setDue(due...)
 	if len(valid) == 0 {
 		return "empty", false
 	}
 	return "", false
 }
 
-func (s *Service) apply(ctx context.Context, name string, snap Snapshot, switchAt, now time.Time) error {
-	items := snap.Items
+// apply stores a snapshot and returns when to look for the next offer. A snapshot
+// without giveaways hides only what it lists as ended (D13).
+func (s *Service) apply(ctx context.Context, name string, snap Snapshot, now time.Time) ([]time.Time, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	q := s.q.WithTx(tx)
+	for _, id := range snap.Ended {
+		if err := q.GiveawayMarkEnded(ctx, sqlc.GiveawayMarkEndedParams{Now: unixTime(now), Source: name, ExternalID: id}); err != nil {
+			return nil, err
+		}
+	}
+	if len(snap.Items) > 0 {
+		if err := saveSnapshot(ctx, q, name, snap, now); err != nil {
+			return nil, err
+		}
+	}
+	var due []time.Time
+	if name == sourceEpic {
+		awaited, runs, err := awaitedSwitch(ctx, q, name)
+		if err != nil {
+			return nil, err
+		}
+		awaited = nextSwitch(awaited, snap.Announced, runs, now)
+		if err := q.GiveawaySetNextSwitch(ctx, sqlc.GiveawaySetNextSwitchParams{
+			Source: name, NextSwitchAt: optionalTime(awaited.start), NextSwitchOffer: nonempty(awaited.offer),
+		}); err != nil {
+			return nil, err
+		}
+		// An announcement later than the end of the last offer leaves a gap. The
+		// feed may just not list what fills it, so look for that too.
+		due = []time.Time{awaited.start, lastEnd(runs)}
+	}
+	return due, tx.Commit()
+}
+
+func awaitedSwitch(ctx context.Context, q *sqlc.Queries, source string) (announcement, []sqlc.GiveawayRunsRow, error) {
+	stored, err := q.GiveawayNextSwitch(ctx, source)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return announcement{}, nil, err
+	}
+	runs, err := q.GiveawayRuns(ctx, source)
+	return announcement{stored.NextSwitchOffer.String, timeOf(stored.NextSwitchAt)}, runs, err
+}
+
+func saveSnapshot(ctx context.Context, q *sqlc.Queries, name string, snap Snapshot, now time.Time) error {
+	items := snap.Items
 	at := unixTime(now)
 	if !snap.Partial {
 		if err := q.GiveawayMarkMissing(ctx, sqlc.GiveawayMarkMissingParams{Now: at, Source: name}); err != nil {
@@ -243,14 +283,10 @@ func (s *Service) apply(ctx context.Context, name string, snap Snapshot, switchA
 			return err
 		}
 	}
-	cutoff := unixTime(now.Add(-retention))
-	if err := q.GiveawayPurge(ctx, sqlc.GiveawayPurgeParams{Source: name, Cutoff: cutoff}); err != nil {
+	if err := q.GiveawayPurge(ctx, sqlc.GiveawayPurgeParams{Source: name, Cutoff: unixTime(now.Add(-retention))}); err != nil {
 		return err
 	}
-	if err := q.GiveawaySetUpdatedAt(ctx, sqlc.GiveawaySetUpdatedAtParams{Source: name, UpdatedAt: at, NextSwitchAt: optionalTime(switchAt)}); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return q.GiveawaySetUpdatedAt(ctx, sqlc.GiveawaySetUpdatedAtParams{Source: name, UpdatedAt: at})
 }
 
 func saveGiveaway(ctx context.Context, q *sqlc.Queries, source string, item Item, now int64, matches []sql.NullInt64) error {
@@ -309,6 +345,13 @@ func optionalTime(t time.Time) sql.NullInt64 {
 		return sql.NullInt64{}
 	}
 	return unixTime(t)
+}
+
+func timeOf(n sql.NullInt64) time.Time {
+	if !n.Valid {
+		return time.Time{}
+	}
+	return time.Unix(n.Int64, 0)
 }
 
 func flag(value bool) int64 {
