@@ -6,7 +6,8 @@
 // groups, no games), `user` (signed in as a regular user, no admin), `steamfail`
 // (Steam link returns an error), `envsync` (sync.interval locked by the
 // environment), `itadoff` (no ITAD key; Epic and Luna giveaways only), `freeoff`
-// (every giveaway source disabled), `nofree` (no active giveaways).
+// (every giveaway source disabled), `nofree` (no active giveaways), `freelate` (Epic's
+// next giveaway is overdue).
 // Groups, invites, admin and linking routes live in community.ts, sign-in in kratos.ts.
 import type {
   AccountStatus,

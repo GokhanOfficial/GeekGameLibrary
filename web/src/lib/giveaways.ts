@@ -1,7 +1,7 @@
 // Pure helpers for the free games views. Rendering is driven by the shop name, so sources
 // or shops the app does not know about still display sensibly.
 import type { TFunction } from 'i18next'
-import type { Giveaway, GiveawayOwner, GiveawayShop, Store } from '@/api/types'
+import type { Giveaway, GiveawayOwner, GiveawayShop, GiveawaysData, Store } from '@/api/types'
 import { STORES } from '@/api/types'
 
 const HOUR = 3_600_000
@@ -80,6 +80,23 @@ export function byClaimOrder(a: Giveaway, b: Giveaway): number {
     b.publishedAt - a.publishedAt ||
     a.id - b.id
   )
+}
+
+/** A store's new offer is due but the server does not have it yet. */
+export const isOfferLate = (data: GiveawaysData, now: number) =>
+  data.sources.some((s) => s.nextSwitchAt !== null && s.nextSwitchAt * 1000 <= now)
+
+/** How long an answer received at `at` (ms) stays current. */
+export function giveawaysFreshMs(data: GiveawaysData | undefined, at: number): number {
+  if (!data) return 0
+  if (data.refreshing) return 5_000
+  if (isOfferLate(data, at)) return 30_000
+  // Look again soon after the next offer starts or a listed one ends.
+  const changes = [...data.sources.map((s) => s.nextSwitchAt), ...data.giveaways.map((g) => g.expiresAt)]
+    .filter((x) => x !== null)
+    .map((x) => x * 1000 - at)
+    .filter((ms) => ms > 0)
+  return Math.min(5 * 60_000, ...changes.map((ms) => ms + 10_000))
 }
 
 export function deadlinesOf(list: Giveaway[]): (string | null)[] {

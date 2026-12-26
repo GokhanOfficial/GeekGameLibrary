@@ -16,8 +16,11 @@ import (
 
 func TestGiveawaysUnconfigured(t *testing.T) {
 	e := newStoreEnv(t)
-	status, _, raw := e.admin.raw("GET", "/api/v1/giveaways", nil)
-	want := `{"configured":false,"updatedAt":null,"unownedCount":0,"giveaways":[],"sources":[{"id":"itad","enabled":false,"updatedAt":null,"ok":false},{"id":"epic","enabled":false,"updatedAt":null,"ok":false},{"id":"amazon_luna","enabled":false,"updatedAt":null,"ok":false}]}`
+	status, header, raw := e.admin.raw("GET", "/api/v1/giveaways", nil)
+	if got := header.Get("Cache-Control"); got != "private, no-store" {
+		t.Fatalf("Cache-Control = %q", got)
+	}
+	want := `{"configured":false,"updatedAt":null,"refreshing":false,"unownedCount":0,"giveaways":[],"sources":[{"id":"itad","enabled":false,"updatedAt":null,"ok":false,"nextSwitchAt":null},{"id":"epic","enabled":false,"updatedAt":null,"ok":false,"nextSwitchAt":null},{"id":"amazon_luna","enabled":false,"updatedAt":null,"ok":false,"nextSwitchAt":null}]}`
 	if status != 200 || strings.TrimSpace(string(raw)) != want {
 		t.Fatalf("unconfigured giveaways = %d %s", status, raw)
 	}

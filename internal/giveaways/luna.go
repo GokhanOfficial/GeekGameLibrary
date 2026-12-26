@@ -68,14 +68,14 @@ type lunaEntry struct {
 	}
 }
 
-func (s *lunaSource) Fetch(ctx context.Context) ([]Item, error) {
+func (s *lunaSource) Fetch(ctx context.Context) (Snapshot, error) {
 	for attempt := range 2 {
 		entries, err := s.catalog(ctx)
 		if errors.Is(err, errSession) && attempt == 0 {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return Snapshot{}, err
 		}
 		now := s.now()
 		var items []Item
@@ -84,9 +84,9 @@ func (s *lunaSource) Fetch(ctx context.Context) ([]Item, error) {
 				items = append(items, item)
 			}
 		}
-		return items, nil
+		return Snapshot{Items: items}, nil
 	}
-	return nil, errSession
+	return Snapshot{}, errSession
 }
 
 func (s *lunaSource) catalog(ctx context.Context) ([]lunaEntry, error) {

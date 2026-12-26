@@ -28,6 +28,7 @@ import {
   foldTitle,
   isActive,
   isMissing,
+  isOfferLate,
   isOwned,
   byClaimOrder,
   PRIME_KEY,
@@ -70,7 +71,12 @@ export function FreePage() {
   const query = useGiveaways(scope)
   const data = query.data
 
-  const now = useNow(useMemo(() => deadlinesOf(data?.giveaways ?? []), [data]), 30_000)
+  const deadlines = useMemo(() => {
+    const switches = (data?.sources ?? []).map((s) => (s.nextSwitchAt ? new Date(s.nextSwitchAt * 1000).toISOString() : null))
+    return [...deadlinesOf(data?.giveaways ?? []), ...switches]
+  }, [data])
+  const now = useNow(deadlines, 30_000)
+  const late = data?.configured === true && isOfferLate(data, now)
   const active = useMemo(() => (data?.giveaways ?? []).filter((g) => isActive(g, now)), [data, now])
   const counts: Record<FreeFilter, number> = {
     all: active.length,
@@ -145,7 +151,7 @@ export function FreePage() {
       </State>
     )
   } else if (active.length === 0) {
-    body = <State title={t('free.empty.title')} text={t(data.updatedAt === null ? 'free.empty.pending' : 'free.empty.text')} />
+    body = <State title={t('free.empty.title')} text={t(late ? 'free.late' : data.updatedAt === null ? 'free.empty.pending' : 'free.empty.text')} />
   } else {
     body = (
       <>
@@ -226,6 +232,11 @@ export function FreePage() {
         )}
       </header>
       <p className="free-lead">{t('free.lead')}</p>
+      {late && active.length > 0 && (
+        <p className="free-lead" role="status">
+          {t('free.late')}
+        </p>
+      )}
       {body}
       {data?.giveaways.some((g) => g.source === 'itad') && (
         <p className="free-attr">

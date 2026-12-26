@@ -191,6 +191,7 @@ When IGDB has data for a game, the panel also shows its **Time to beat**: main s
 
 **Free** in the left rail (the gift icon) lists the current free-to-keep giveaways. Its badge counts the ones you don't own yet, and the library shows a dismissible card for them that returns when a new giveaway appears. Epic Games Store and Amazon Luna are enabled by default. The operator can also enable IsThereAnyDeal with an API key.
 
+- The page updates by itself when a store changes its free games. If Epic is late with its next game, the page says so until the game is there.
 - Filter by **Not owned**, **Owned** or **All**, by store, or search by title. Giveaways with something left for you to claim come first, soonest to expire first; ones you already fully own follow, in the same order.
 - **Owners** picks whose ownership the cards show: your own library or one of your groups.
 - **Claim on …** opens the offer in a new tab. Claim it before the time shown runs out.

@@ -24,11 +24,22 @@ const (
 	maxCatalogBody = 4 << 20
 )
 
-// Source supplies one complete snapshot of normalized giveaways.
+// Snapshot is one answer of a source.
+type Snapshot struct {
+	Items []Item
+	// Announced holds the start times of offers the source lists but does not
+	// give away yet, including times that already passed.
+	Announced []time.Time
+	// Partial means some entries were unreadable, so an absent giveaway may
+	// still be running.
+	Partial bool
+}
+
+// Source supplies snapshots of normalized giveaways.
 type Source interface {
 	Name() string
 	Enabled() bool
-	Fetch(context.Context) ([]Item, error)
+	Fetch(context.Context) (Snapshot, error)
 }
 
 type Item struct {
@@ -56,7 +67,7 @@ var (
 	errSession = errors.New("anonymous giveaway session rejected")
 )
 
-// catalogClient is used by a single refresh worker. A cooldown applies to
+// catalogClient is used by the source's own refresh worker. A cooldown applies to
 // every request to the source, including manual refreshes.
 type catalogClient struct {
 	client *http.Client

@@ -162,8 +162,9 @@ type GiveawaySource = "itad" | "epic" | "amazon_luna";
 type GiveawayList = {
   configured: boolean;
   updatedAt: number | null;
+  refreshing: boolean;
   unownedCount: number;
-  sources: { id: GiveawaySource; enabled: boolean; updatedAt: number | null; ok: boolean }[];
+  sources: { id: GiveawaySource; enabled: boolean; updatedAt: number | null; ok: boolean; nextSwitchAt: number | null }[];
   giveaways: {
     id: number;
     source: GiveawaySource;
@@ -192,7 +193,7 @@ type GiveawayList = {
 };
 ```
 
-All giveaway timestamps are UTC Unix seconds. `configured` is true when at least one source is enabled. `updatedAt` is the most recent successful non-empty refresh. With all sources disabled, it is null and the list is empty. `sources` always contains the three known source IDs. Each source's `updatedAt` is its last successful non-empty refresh, if any. `ok` is true when that source is enabled and its last refresh applied a non-empty snapshot. Failed and empty refreshes preserve the last applied rows. Active giveaways are ordered by earliest expiry, with no expiry last, then by newest publication.
+All giveaway timestamps are UTC Unix seconds. `configured` is true when at least one source is enabled. `updatedAt` is the most recent successful non-empty refresh. With all sources disabled, it is null and the list is empty. `sources` always contains the three known source IDs. Each source's `updatedAt` is its last successful non-empty refresh, if any. `ok` is true when that source is enabled and its last refresh applied a non-empty snapshot. Failed and empty refreshes preserve the last applied rows. `nextSwitchAt` is when the source's next offer is due (Epic only, otherwise null); it is in the past while the server still waits for that offer, for up to 24 hours. A read never waits for a store, but it queues an Epic refresh when the snapshot is older than 10 minutes or an offer is overdue. `refreshing` is true while an Epic refresh is queued or running, so ask again after a few seconds. Responses are sent with `Cache-Control: private, no-store`. Active giveaways are ordered by earliest expiry, with no expiry last, then by newest publication.
 
 The giveaway `id` is an opaque local integer. `shop.store` identifies the shop hosting the promotion and `redeemStore` identifies where the game can be redeemed. Luna uses `shop: {id: null, name: "Prime Gaming", store: "amazon"}` and `requires: "prime"`. ITAD supplies `games[].itadId`. For Epic and Luna that field is null.
 

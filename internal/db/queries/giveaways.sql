@@ -25,8 +25,16 @@ DELETE FROM giveaways WHERE source = sqlc.arg(source)
   AND (missing_since <= sqlc.arg(cutoff) OR expires_at <= sqlc.arg(cutoff));
 
 -- name: GiveawaySetUpdatedAt :exec
-INSERT INTO giveaway_sync (source, updated_at) VALUES (?, ?)
-ON CONFLICT(source) DO UPDATE SET updated_at = excluded.updated_at, last_error = NULL;
+INSERT INTO giveaway_sync (source, updated_at, next_switch_at) VALUES (?, ?, ?)
+ON CONFLICT(source) DO UPDATE SET updated_at = excluded.updated_at, last_error = NULL,
+    next_switch_at = excluded.next_switch_at;
+
+-- name: GiveawaySetNextSwitch :exec
+INSERT INTO giveaway_sync (source, next_switch_at) VALUES (?, ?)
+ON CONFLICT(source) DO UPDATE SET next_switch_at = excluded.next_switch_at;
+
+-- name: GiveawayNextSwitch :one
+SELECT next_switch_at FROM giveaway_sync WHERE source = ?;
 
 -- name: GiveawaySetError :exec
 INSERT INTO giveaway_sync (source, last_error) VALUES (?, ?)

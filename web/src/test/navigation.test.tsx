@@ -29,7 +29,7 @@ async function open(path: string, routes: Parameters<typeof stubServer>[0] = {})
     'GET /api/v1/accounts': { json: [] },
     'GET /api/v1/group-requests': { json: [] },
     'GET /api/v1/auth/config': { json: { kratosPublicUrl: '/_auth', portalSettingsUrl: null, inviteSignup: true } },
-    'GET /api/v1/giveaways?scope=me&mature=0': { json: { configured: false, updatedAt: null, unownedCount: 0, giveaways: [], sources: [] } },
+    'GET /api/v1/giveaways?scope=me&mature=0': { json: { configured: false, updatedAt: null, refreshing: false, unownedCount: 0, giveaways: [], sources: [] } },
   })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const router = createAppRouter(client)

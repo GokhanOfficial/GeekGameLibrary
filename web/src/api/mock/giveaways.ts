@@ -1,6 +1,6 @@
 // Mock of the giveaways endpoints. Titles, shops and URLs are invented.
 // Flags: `?mock=itadoff` (no ITAD key: only Epic and Luna), `?mock=freeoff` (every source
-// disabled), `?mock=nofree` (nothing active).
+// disabled), `?mock=nofree` (nothing active), `?mock=freelate` (Epic's next game is overdue).
 import type { Giveaway, GiveawayShop, GiveawaySource, GiveawaysData, Store } from '../types'
 import { MOCK_MEMBERS, ME_ID } from './fixtures'
 import { DAY, HOUR, notFound, type Route } from './http'
@@ -95,6 +95,7 @@ export function giveawayRoutes(flag: string, scopeMembers: (scope: string) => nu
     enabled: enabled(id),
     updatedAt: enabled(id) ? updatedAt - (id === 'amazon_luna' ? DAY / 1000 : 0) : null,
     ok: enabled(id) && id !== 'amazon_luna',
+    nextSwitchAt: id === 'epic' && enabled(id) ? Math.floor((start + (flag === 'freelate' ? -0.2 : 9.5) * HOUR) / 1000) : null,
   }))
 
   return [
@@ -104,10 +105,11 @@ export function giveawayRoutes(flag: string, scopeMembers: (scope: string) => nu
       ({ query }) => {
         const ids = scopeMembers(query.get('scope') ?? 'me')
         if (!ids) return notFound()
-        const giveaways = flag === 'nofree' ? [] : list(ids).filter((g) => enabled(g.source))
+        const giveaways = flag === 'nofree' ? [] : list(ids).filter((g) => enabled(g.source) && !(flag === 'freelate' && g.source === 'epic'))
         const data: GiveawaysData = {
           configured,
           updatedAt: configured ? updatedAt : null,
+          refreshing: false,
           sources,
           unownedCount: giveaways.filter((g) => g.games.some((x) => !x.ownedByMe)).length,
           giveaways,

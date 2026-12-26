@@ -70,9 +70,10 @@ type GiveawayGame struct {
 }
 
 type GiveawaySync struct {
-	Source    string
-	UpdatedAt sql.NullInt64
-	LastError sql.NullString
+	Source       string
+	UpdatedAt    sql.NullInt64
+	LastError    sql.NullString
+	NextSwitchAt sql.NullInt64
 }
 
 type Group struct {

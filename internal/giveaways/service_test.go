@@ -79,7 +79,7 @@ func TestRefreshSnapshotSafety(t *testing.T) {
 		Library: library.New(conn, signer, nil), Signer: signer, Now: func() time.Time { return now }})
 	refresh := func(expectError bool) {
 		t.Helper()
-		err := svc.refresh(t.Context())
+		err := svc.refreshAll(t.Context())
 		if (err != nil) != expectError {
 			t.Fatalf("refresh: %v", err)
 		}

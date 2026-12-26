@@ -22,10 +22,9 @@ import (
 )
 
 const (
-	refreshInterval = time.Hour
-	refreshTimeout  = 5 * time.Minute
-	manualInterval  = 5 * time.Minute
-	retention       = 7 * 24 * time.Hour
+	refreshTimeout = 5 * time.Minute
+	manualInterval = 5 * time.Minute
+	retention      = 7 * 24 * time.Hour
 )
 
 var sourceOrder = [...]string{sourceITAD, sourceEpic, sourceLuna}
@@ -43,12 +42,11 @@ type Options struct {
 type Service struct {
 	db         *sql.DB
 	q          *sqlc.Queries
-	sources    map[string]Source
+	workers    map[string]*worker
 	library    *library.Service
 	signer     *imgproxy.Signer
 	log        *slog.Logger
 	now        func() time.Time
-	pending    chan struct{}
 	queueMu    sync.Mutex
 	nextManual time.Time
 }
@@ -61,17 +59,17 @@ func New(o Options) *Service {
 		o.Now = time.Now
 	}
 	q := sqlc.New(o.DB)
-	sources := map[string]Source{sourceITAD: &itadSource{client: o.Client, db: o.DB, q: q, log: o.Log, now: o.Now}}
-	for _, source := range o.Sources {
-		sources[source.Name()] = source
+	workers := map[string]*worker{}
+	itadFeed := &itadSource{client: o.Client, db: o.DB, q: q, log: o.Log, now: o.Now}
+	for _, source := range append([]Source{itadFeed}, o.Sources...) {
+		workers[source.Name()] = &worker{source: source, wake: make(chan struct{}, 1)}
 	}
-	return &Service{db: o.DB, q: q, sources: sources, library: o.Library,
-		signer: o.Signer, log: o.Log, now: o.Now, pending: make(chan struct{}, 1)}
+	return &Service{db: o.DB, q: q, workers: workers, library: o.Library, signer: o.Signer, log: o.Log, now: o.Now}
 }
 
 func (s *Service) sourceEnabled(name string) bool {
-	source := s.sources[name]
-	return source != nil && source.Enabled()
+	w := s.workers[name]
+	return w != nil && w.source.Enabled()
 }
 
 func (s *Service) Configured() bool {
@@ -83,7 +81,7 @@ func (s *Service) Configured() bool {
 	return false
 }
 
-// Queue requests one refresh. At most one manual request can be pending.
+// Queue requests a refresh of every source, at most once per manualInterval.
 func (s *Service) Queue() bool {
 	if !s.Configured() {
 		return false
@@ -94,93 +92,129 @@ func (s *Service) Queue() bool {
 	if now.Before(s.nextManual) {
 		return false
 	}
-	select {
-	case s.pending <- struct{}{}:
-		s.nextManual = now.Add(manualInterval)
-		return true
-	default:
-		return false
+	s.nextManual = now.Add(manualInterval)
+	for _, name := range sourceOrder {
+		if s.sourceEnabled(name) {
+			s.workers[name].request(now)
+		}
 	}
+	return true
 }
 
-// Run performs the initial refresh and serves hourly and manual triggers.
+// Run refreshes every source at once and then on its own schedule, so a slow
+// source never delays another. It returns when ctx ends.
 func (s *Service) Run(ctx context.Context) {
-	if !s.Configured() {
-		return
+	var wg sync.WaitGroup
+	for _, name := range sourceOrder {
+		if s.sourceEnabled(name) {
+			wg.Go(func() { s.runSource(ctx, s.workers[name]) })
+		}
 	}
-	ticker := time.NewTicker(refreshInterval)
-	defer ticker.Stop()
+	wg.Wait()
+}
+
+func (s *Service) runSource(ctx context.Context, w *worker) {
+	var logged string
 	for {
-		if err := safe.Call(func() error { return s.refresh(ctx) }); err != nil && ctx.Err() == nil {
+		err := safe.Call(func() error { return s.refresh(ctx, w) })
+		if ctx.Err() != nil {
+			return
+		}
+		// Epic is retried every few minutes, so a lasting failure is logged once.
+		if err == nil {
+			logged = ""
+		} else if err.Error() != logged {
+			logged = err.Error()
 			s.log.WarnContext(ctx, "giveaways: refresh failed", "err", err)
 		}
+		timer := time.NewTimer(w.next().Sub(s.now()))
 		select {
 		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		case <-s.pending:
+		case <-timer.C:
+		case <-w.wake:
 		}
-	}
-}
-
-func (s *Service) refresh(ctx context.Context) error {
-	var failures []error
-	for _, name := range sourceOrder {
+		timer.Stop()
 		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if !s.sourceEnabled(name) {
-			continue
-		}
-		work, cancel := context.WithTimeout(ctx, refreshTimeout)
-		var code string
-		var failed bool
-		if err := safe.Call(func() error {
-			code, failed = s.refreshSource(work, s.sources[name])
-			return nil
-		}); err != nil {
-			code, failed = "fetch", true
-		}
-		cancel()
-		if code == "" {
-			continue
-		}
-		if failed {
-			failures = append(failures, errors.New(name+": "+code))
-		}
-		if err := s.q.GiveawaySetError(ctx, sqlc.GiveawaySetErrorParams{Source: name, LastError: nonempty(code)}); err != nil {
-			failures = append(failures, err)
+			return
 		}
 	}
-	return errors.Join(failures...)
 }
 
-func (s *Service) refreshSource(ctx context.Context, source Source) (code string, failed bool) {
-	items, err := source.Fetch(ctx)
+func (s *Service) refresh(ctx context.Context, w *worker) error {
+	w.begin(s.now())
+	defer w.end()
+	name := w.source.Name()
+	work, cancel := context.WithTimeout(ctx, refreshTimeout)
+	defer cancel()
+	var code string
+	var failed bool
+	if err := safe.Call(func() error {
+		code, failed = s.refreshSource(work, w)
+		return nil
+	}); err != nil {
+		code, failed = "fetch", true
+	}
+	if code == "" {
+		return nil
+	}
+	err := s.q.GiveawaySetError(ctx, sqlc.GiveawaySetErrorParams{Source: name, LastError: nonempty(code)})
+	if failed {
+		return errors.Join(errors.New(name+": "+code), err)
+	}
+	return err
+}
+
+func (s *Service) refreshSource(ctx context.Context, w *worker) (code string, failed bool) {
+	name := w.source.Name()
+	// Read the awaited switch first: a failed fetch right after a restart must
+	// keep waiting for it.
+	stored, err := s.q.GiveawayNextSwitch(ctx, name)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "storage", true
+	}
+	var switchAt time.Time
+	if stored.Valid {
+		switchAt = time.Unix(stored.Int64, 0)
+	}
+	w.setSwitch(switchAt)
+
+	snap, err := w.source.Fetch(ctx)
 	switch {
 	case errors.Is(err, errLimited):
 		return "rate_limit", true
 	case err != nil:
 		return "fetch", true
 	}
-	valid := items[:0]
-	for _, item := range items {
+	valid := snap.Items[:0]
+	for _, item := range snap.Items {
 		if item.ExternalID != "" && item.Title != "" && !item.Published.IsZero() &&
 			httpsURL(item.URL) != nil && httpsURL(item.DetailsURL) != nil {
 			valid = append(valid, item)
 		}
 	}
+	snap.Items = valid
+	now := s.now()
+	if name == sourceEpic {
+		switchAt = nextSwitch(switchAt, snap, now)
+	}
+	if len(valid) == 0 {
+		err = s.q.GiveawaySetNextSwitch(ctx, sqlc.GiveawaySetNextSwitchParams{Source: name, NextSwitchAt: optionalTime(switchAt)})
+	} else {
+		err = s.apply(ctx, name, snap, switchAt, now)
+	}
+	if err != nil {
+		s.log.WarnContext(ctx, "giveaways: snapshot write failed", "source", name, "err", err)
+		return "storage", true
+	}
+	w.setSwitch(switchAt)
 	if len(valid) == 0 {
 		return "empty", false
-	}
-	if err := s.apply(ctx, source.Name(), valid, s.now()); err != nil {
-		s.log.WarnContext(ctx, "giveaways: snapshot write failed", "source", source.Name(), "err", err)
-		return "storage", true
 	}
 	return "", false
 }
 
-func (s *Service) apply(ctx context.Context, name string, items []Item, now time.Time) error {
+func (s *Service) apply(ctx context.Context, name string, snap Snapshot, switchAt, now time.Time) error {
+	items := snap.Items
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -188,8 +222,10 @@ func (s *Service) apply(ctx context.Context, name string, items []Item, now time
 	defer func() { _ = tx.Rollback() }()
 	q := s.q.WithTx(tx)
 	at := unixTime(now)
-	if err := q.GiveawayMarkMissing(ctx, sqlc.GiveawayMarkMissingParams{Now: at, Source: name}); err != nil {
-		return err
+	if !snap.Partial {
+		if err := q.GiveawayMarkMissing(ctx, sqlc.GiveawayMarkMissingParams{Now: at, Source: name}); err != nil {
+			return err
+		}
 	}
 	matches := make([][]sql.NullInt64, len(items))
 	var lookups []lookup
@@ -211,7 +247,7 @@ func (s *Service) apply(ctx context.Context, name string, items []Item, now time
 	if err := q.GiveawayPurge(ctx, sqlc.GiveawayPurgeParams{Source: name, Cutoff: cutoff}); err != nil {
 		return err
 	}
-	if err := q.GiveawaySetUpdatedAt(ctx, sqlc.GiveawaySetUpdatedAtParams{Source: name, UpdatedAt: at}); err != nil {
+	if err := q.GiveawaySetUpdatedAt(ctx, sqlc.GiveawaySetUpdatedAtParams{Source: name, UpdatedAt: at, NextSwitchAt: optionalTime(switchAt)}); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -267,6 +303,13 @@ func nullString(s *string) sql.NullString {
 
 func nonempty(s string) sql.NullString   { return sql.NullString{String: s, Valid: s != ""} }
 func unixTime(t time.Time) sql.NullInt64 { return sql.NullInt64{Int64: t.Unix(), Valid: true} }
+
+func optionalTime(t time.Time) sql.NullInt64 {
+	if t.IsZero() {
+		return sql.NullInt64{}
+	}
+	return unixTime(t)
+}
 
 func flag(value bool) int64 {
 	if value {

@@ -48,6 +48,7 @@ func (a *giveawayAPI) list(w http.ResponseWriter, r *http.Request) {
 		failRequest(a.log, w, r, err)
 		return
 	}
+	w.Header().Set("Cache-Control", "private, no-store")
 	WriteJSON(w, http.StatusOK, out)
 }
 

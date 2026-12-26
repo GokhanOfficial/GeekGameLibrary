@@ -268,6 +268,17 @@ func (q *Queries) GiveawayMarkMissing(ctx context.Context, arg GiveawayMarkMissi
 	return err
 }
 
+const giveawayNextSwitch = `-- name: GiveawayNextSwitch :one
+SELECT next_switch_at FROM giveaway_sync WHERE source = ?
+`
+
+func (q *Queries) GiveawayNextSwitch(ctx context.Context, source string) (sql.NullInt64, error) {
+	row := q.db.QueryRowContext(ctx, giveawayNextSwitch, source)
+	var next_switch_at sql.NullInt64
+	err := row.Scan(&next_switch_at)
+	return next_switch_at, err
+}
+
 const giveawayPurge = `-- name: GiveawayPurge :exec
 DELETE FROM giveaways WHERE source = ?1
   AND (missing_since <= ?2 OR expires_at <= ?2)
@@ -307,23 +318,40 @@ func (q *Queries) GiveawaySetError(ctx context.Context, arg GiveawaySetErrorPara
 	return err
 }
 
+const giveawaySetNextSwitch = `-- name: GiveawaySetNextSwitch :exec
+INSERT INTO giveaway_sync (source, next_switch_at) VALUES (?, ?)
+ON CONFLICT(source) DO UPDATE SET next_switch_at = excluded.next_switch_at
+`
+
+type GiveawaySetNextSwitchParams struct {
+	Source       string
+	NextSwitchAt sql.NullInt64
+}
+
+func (q *Queries) GiveawaySetNextSwitch(ctx context.Context, arg GiveawaySetNextSwitchParams) error {
+	_, err := q.db.ExecContext(ctx, giveawaySetNextSwitch, arg.Source, arg.NextSwitchAt)
+	return err
+}
+
 const giveawaySetUpdatedAt = `-- name: GiveawaySetUpdatedAt :exec
-INSERT INTO giveaway_sync (source, updated_at) VALUES (?, ?)
-ON CONFLICT(source) DO UPDATE SET updated_at = excluded.updated_at, last_error = NULL
+INSERT INTO giveaway_sync (source, updated_at, next_switch_at) VALUES (?, ?, ?)
+ON CONFLICT(source) DO UPDATE SET updated_at = excluded.updated_at, last_error = NULL,
+    next_switch_at = excluded.next_switch_at
 `
 
 type GiveawaySetUpdatedAtParams struct {
-	Source    string
-	UpdatedAt sql.NullInt64
+	Source       string
+	UpdatedAt    sql.NullInt64
+	NextSwitchAt sql.NullInt64
 }
 
 func (q *Queries) GiveawaySetUpdatedAt(ctx context.Context, arg GiveawaySetUpdatedAtParams) error {
-	_, err := q.db.ExecContext(ctx, giveawaySetUpdatedAt, arg.Source, arg.UpdatedAt)
+	_, err := q.db.ExecContext(ctx, giveawaySetUpdatedAt, arg.Source, arg.UpdatedAt, arg.NextSwitchAt)
 	return err
 }
 
 const giveawaySourceSync = `-- name: GiveawaySourceSync :many
-SELECT source, updated_at, last_error FROM giveaway_sync
+SELECT source, updated_at, last_error, next_switch_at FROM giveaway_sync
 `
 
 func (q *Queries) GiveawaySourceSync(ctx context.Context) ([]GiveawaySync, error) {
@@ -335,7 +363,12 @@ func (q *Queries) GiveawaySourceSync(ctx context.Context) ([]GiveawaySync, error
 	var items []GiveawaySync
 	for rows.Next() {
 		var i GiveawaySync
-		if err := rows.Scan(&i.Source, &i.UpdatedAt, &i.LastError); err != nil {
+		if err := rows.Scan(
+			&i.Source,
+			&i.UpdatedAt,
+			&i.LastError,
+			&i.NextSwitchAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

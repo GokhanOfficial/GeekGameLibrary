@@ -38,7 +38,8 @@ func TestEpicPromotions(t *testing.T) {
 	defer server.Close()
 	src := Epic(true)
 	src.endpoint, src.http.client, src.now = server.URL, server.Client(), func() time.Time { return at }
-	items, err := src.Fetch(t.Context())
+	snap, err := src.Fetch(t.Context())
+	items := snap.Items
 	if err != nil || len(items) != 1 || items[0].Title != "Example Game" || items[0].Games[0].IDs["epic"][0] != "item-space:catalog-item" {
 		t.Fatalf("unexpected Epic items: %+v, %v", items, err)
 	}
@@ -87,7 +88,7 @@ func TestEpicHolidayMysteryAndSlugs(t *testing.T) {
 			"price":{"totalPrice":{"originalPrice":0,"discountPrice":0}},
 			"promotions":{"promotionalOffers":[]}
 		}`,
-		// Active promo whose only slug is a holidaysale-mysterygame placeholder (case-insensitive) must be skipped.
+		// Active promo whose only slug is a holidaysale-mysterygame placeholder (case-insensitive) links to the list of free games.
 		fmt.Sprintf(`{
 			"id":"holiday-bad-slug-only",
 			"title":"Vault Title Without Real Slug",
@@ -139,12 +140,16 @@ func TestEpicHolidayMysteryAndSlugs(t *testing.T) {
 
 	src := Epic(true)
 	src.endpoint, src.http.client, src.now = server.URL, server.Client(), func() time.Time { return now }
-	items, err := src.Fetch(t.Context())
+	snap, err := src.Fetch(t.Context())
+	items := snap.Items
 	if err != nil {
 		t.Fatalf("Fetch() error = %v", err)
 	}
-	if len(items) != 2 {
-		t.Fatalf("got %d items, want 2: %+v", len(items), items)
+	if len(items) != 3 {
+		t.Fatalf("got %d items, want 3: %+v", len(items), items)
+	}
+	if got := items[1]; got.Title != "Vault Title Without Real Slug" || got.URL != epicFreeGamesURL {
+		t.Fatalf("offer without a page mismatch: %+v", got)
 	}
 
 	got0 := items[0]
@@ -156,7 +161,7 @@ func TestEpicHolidayMysteryAndSlugs(t *testing.T) {
 		t.Fatalf("holiday item Expires = %v, want %v", got0.Expires, promoEnd)
 	}
 
-	got1 := items[1]
+	got1 := items[2]
 	wantPaidURL := "https://store.epicgames.com/en-US/p/normal-paid-adventure"
 	if got1.Title != "Normal Paid Adventure" || got1.URL != wantPaidURL {
 		t.Fatalf("paid promo item mismatch: %+v", got1)
@@ -221,7 +226,8 @@ func TestEpicDropsSharedMysteryPlaceholderItemID(t *testing.T) {
 
 	src := Epic(true)
 	src.endpoint, src.http.client, src.now = server.URL, server.Client(), func() time.Time { return now }
-	items, err := src.Fetch(t.Context())
+	snap, err := src.Fetch(t.Context())
+	items := snap.Items
 	if err != nil || len(items) != 2 {
 		t.Fatalf("Fetch() = %+v, %v", items, err)
 	}
@@ -294,7 +300,8 @@ func TestLunaAnonymousSessionRetry(t *testing.T) {
 			src := AmazonLuna(true)
 			src.endpoint, src.http.client.Transport = server.URL+"/claims/home", server.Client().Transport
 			src.now = func() time.Time { return time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC) }
-			items, err := src.Fetch(t.Context())
+			snap, err := src.Fetch(t.Context())
+			items := snap.Items
 			if err != nil || boot.Load() != 2 || calls.Load() != 2 || len(items) != 1 ||
 				items[0].RedeemStore != "epic" || items[0].Requires != "prime" || items[0].Games[0].Banner == "" {
 				t.Fatalf("items=%+v boot=%d calls=%d err=%v", items, boot.Load(), calls.Load(), err)
@@ -336,9 +343,12 @@ type testSource struct {
 	fetch func(context.Context) ([]Item, error)
 }
 
-func (s testSource) Name() string                              { return s.id }
-func (s testSource) Enabled() bool                             { return true }
-func (s testSource) Fetch(ctx context.Context) ([]Item, error) { return s.fetch(ctx) }
+func (s testSource) Name() string  { return s.id }
+func (s testSource) Enabled() bool { return true }
+func (s testSource) Fetch(ctx context.Context) (Snapshot, error) {
+	items, err := s.fetch(ctx)
+	return Snapshot{Items: items}, err
+}
 
 func TestCatalogHonorsRetryAfter(t *testing.T) {
 	var requests atomic.Int32
