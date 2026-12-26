@@ -14,7 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `docker-compose.yml` runs the app with a small bundled Kratos (SQLite); `docker-compose.central.yml` connects to a central one. New settings: `KRATOS_PUBLIC_URL`, `KRATOS_INTERNAL_URL`, `PORTAL_SETTINGS_URL`, `ADMIN_ROLE_NAME`, `ADMIN_EMAILS`.
 - Existing users keep all their data: they are linked once to their Kratos identity by the id from the former OIDC sign-in, then by verified email. `ggl link-user` links the rest by hand.
 - When the session ends or the server is unreachable, a banner says so and the open page stays.
-- Free-to-keep giveaways from Epic Games Store, Amazon Luna (Prime), and optional IsThereAnyDeal, with hourly refreshes and personal or group ownership. Choose sources with `GGL_GIVEAWAY_SOURCES`.
+- Free-to-keep giveaways from Epic Games Store, Amazon Luna (Prime), and optional IsThereAnyDeal, with scheduled refreshes and personal or group ownership. Choose sources with `GGL_GIVEAWAY_SOURCES`.
 - Game details include IGDB completion estimates and submission counts when available.
 - Epic Games Store library sync now includes total playtime for each game when available.
 - `ggl backup` copies the database while the server runs. The server also copies it to `/data/backups` before it applies migrations, and does not migrate when that fails.
@@ -49,6 +49,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Asking for a manual sync while one is already running no longer uses up the 5-minute cooldown.
 - Stopping the server no longer waits for store matching to finish; it resumes after the restart.
 - The open library shows new games shortly after a sync finishes, also a scheduled one, without a reload.
+- A new Epic giveaway shows up within minutes of its publication, also on a page that is already open. Epic is checked when its next offer is due and then every two minutes until it is there, across failures and restarts, and opening the free games page refreshes an old list in the background. While the offer is late, the page says so. `GET /api/v1/giveaways` adds `refreshing` and `sources[].nextSwitchAt`.
+- A single broken entry in Epic's feed no longer discards the whole answer, and a free game without a known store page links to Epic's list of free games instead of being left out.
 - Epic Games Store giveaways now include revealed holiday mystery-game offers reported with a zero original price and skip `holidaysale-mysterygame*` placeholder slugs when building claim URLs.
 - SteamGridDB batch banner requests now accept `207 Multi-Status` responses so partial misses do not fail the entire batch.
 

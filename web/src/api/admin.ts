@@ -127,8 +127,8 @@ export const useAdminSync = () =>
 export const useAdminGames = (q: string) =>
   useQuery({
     queryKey: [...keys.adminGames, q],
-    queryFn: async () =>
-      (await get<{ games: AdminGame[] }>(`/admin/games?limit=40&q=${encodeURIComponent(q)}`)).games,
+    queryFn: async ({ signal }) =>
+      (await get<{ games: AdminGame[] }>(`/admin/games?limit=40&q=${encodeURIComponent(q)}`, signal)).games,
     placeholderData: (prev) => prev,
   })
 

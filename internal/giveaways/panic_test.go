@@ -5,6 +5,7 @@ package giveaways
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/dbtest"
@@ -15,21 +16,25 @@ type sourceFunc struct {
 	fetch func() ([]Item, error)
 }
 
-func (s sourceFunc) Name() string                          { return s.name }
-func (sourceFunc) Enabled() bool                           { return true }
-func (s sourceFunc) Fetch(context.Context) ([]Item, error) { return s.fetch() }
+func (s sourceFunc) Name() string { return s.name }
+func (sourceFunc) Enabled() bool  { return true }
+func (s sourceFunc) Fetch(context.Context) (Snapshot, error) {
+	items, err := s.fetch()
+	return Snapshot{Items: items}, err
+}
 
 // A panic outside a source, here from a nil query set, must not end Run either.
 func TestRunSurvivesAPanic(t *testing.T) {
-	s := New(Options{Sources: []Source{sourceFunc{sourceEpic, func() ([]Item, error) { return nil, errCatalog }}}})
-	s.q = nil
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	go func() { s.Run(ctx); close(done) }()
-	s.pending <- struct{}{}
-	s.pending <- struct{}{} // accepted only when Run reached its next round
-	cancel()
-	<-done
+	synctest.Test(t, func(t *testing.T) {
+		s := New(Options{Sources: []Source{sourceFunc{sourceLuna, func() ([]Item, error) { return nil, errCatalog }}}})
+		s.q = nil
+		begin := time.Now()
+		start(t, s)
+		time.Sleep(catalogInterval + time.Minute)
+		if w := s.workers[sourceLuna]; w.active() || !w.last.Equal(begin.Add(catalogInterval)) {
+			t.Fatalf("no second round after the panic: last at %v", w.last)
+		}
+	})
 }
 
 func TestSourcePanicDoesNotStopTheOthers(t *testing.T) {
@@ -40,7 +45,7 @@ func TestSourcePanicDoesNotStopTheOthers(t *testing.T) {
 			return []Item{{ExternalID: "1", Title: "Example", URL: "https://example.com/1", DetailsURL: "https://example.com/1", Published: time.Unix(1, 0)}}, nil
 		}},
 	}})
-	if err := s.refresh(t.Context()); err == nil {
+	if err := s.refreshAll(t.Context()); err == nil {
 		t.Fatal("the panic was not reported")
 	}
 	var count int

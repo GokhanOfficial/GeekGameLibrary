@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Field, SelectField } from '@/components/ui/fields'
 import { useToast } from '@/components/ui/toast'
+import { queuedImage } from '@/lib/images'
 
 type Picked = { id: number; title: string }
 
@@ -195,7 +196,7 @@ function GameRow({
         <span className="sr-only-v">{t('admin.matching.pick', { title: game.title })}</span>
       </label>
       <span className="match-cover" aria-hidden="true">
-        {game.coverUrl ? <img src={game.coverUrl} alt="" loading="lazy" decoding="async" /> : <b>{game.title.slice(0, 1)}</b>}
+        {game.coverUrl ? <img ref={queuedImage} src={game.coverUrl} alt="" fetchPriority="low" decoding="async" /> : <b>{game.title.slice(0, 1)}</b>}
       </span>
       <div className="row-main">
         <div className="row-title">

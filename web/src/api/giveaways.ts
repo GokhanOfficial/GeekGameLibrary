@@ -1,5 +1,6 @@
 // Free games: GET /giveaways, shared by the rail badge, the library teaser and the /free page.
 import { queryOptions, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { giveawaysFreshMs } from '@/lib/giveaways'
 import { defaultScope } from '@/lib/scope'
 import { get, post } from './client'
 import { keys, useLibraries, useMe } from './queries'
@@ -10,14 +11,16 @@ export const giveawaysQuery = (scope: string) =>
     queryKey: [...keys.giveaways, scope],
     queryFn: ({ signal }) =>
       get<GiveawaysData>(`/giveaways?scope=${encodeURIComponent(scope)}&mature=0`, signal),
-    // The server refreshes hourly; a new sync invalidates this explicitly.
-    staleTime: 10 * 60_000,
+    // Opening the page or returning to the tab asks again unless the list is this recent.
+    staleTime: ({ state }) => Math.min(60_000, giveawaysFreshMs(state.data, state.dataUpdatedAt)),
   })
 
 export const useGiveaways = (scope: string | null) =>
   useQuery({
     ...giveawaysQuery(scope ?? 'me'),
     enabled: scope !== null,
+    // An open page follows a store switch by itself. Hidden tabs pause and catch up on focus.
+    refetchInterval: ({ state }) => state.data !== undefined && giveawaysFreshMs(state.data, state.dataUpdatedAt),
     // Keep the cards while the owner scope changes; the page hides the owners meanwhile.
     placeholderData: (previous: GiveawaysData | undefined) => previous,
   })

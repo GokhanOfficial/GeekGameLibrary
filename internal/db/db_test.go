@@ -342,3 +342,35 @@ func TestMigration00013KeepsGamesAndProducts(t *testing.T) {
 		t.Fatalf("index not rebuilt: %d, %v", id, err)
 	}
 }
+
+func TestMigration00014KeepsWaitingForEpic(t *testing.T) {
+	ctx := t.Context()
+	conn := openTemp(t)
+	provider, err := goose.NewProvider(goose.DialectSQLite3, conn, migrations.FS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.UpTo(ctx, 13); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO giveaways (source, external_id, title, shop_name, url, details_url, is_mature, published_at, expires_at, last_seen_at, missing_since) VALUES
+			('epic', 'a', 'A', '', '', '', 0, 1, 50, 1, NULL), ('epic', 'b', 'B', '', '', '', 0, 1, 40, 1, NULL),
+			('epic', 'gone', 'C', '', '', '', 0, 1, 90, 1, 2), ('amazon_luna', 'd', 'D', '', '', '', 0, 1, 99, 1, NULL)`,
+		`INSERT INTO giveaway_sync (source, updated_at) VALUES ('epic', 1), ('amazon_luna', 1)`,
+	} {
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := provider.UpTo(ctx, 14); err != nil {
+		t.Fatal(err)
+	}
+	var epic, luna sql.NullInt64
+	if err := conn.QueryRowContext(ctx, `SELECT (SELECT next_switch_at FROM giveaway_sync WHERE source = 'epic'), (SELECT next_switch_at FROM giveaway_sync WHERE source = 'amazon_luna')`).Scan(&epic, &luna); err != nil || epic.Int64 != 50 || luna.Valid {
+		t.Fatalf("next_switch_at = %v and %v, %v; want 50 and NULL", epic, luna, err)
+	}
+	if _, err := provider.DownTo(ctx, 13); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -1045,6 +1045,7 @@
       "text": "New ones will show up here.",
       "pending": "The list has not been fetched yet. Check back in a little while."
     },
+    "late": "We are still waiting for Epic's next free game; it will show up here by itself.",
     "allMine": "You already own every active giveaway",
     "showAll": "Show all",
     "noMatch": "No free games match these filters",

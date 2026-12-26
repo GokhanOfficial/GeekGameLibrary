@@ -25,10 +25,10 @@ type itadSource struct {
 func (s *itadSource) Name() string  { return sourceITAD }
 func (s *itadSource) Enabled() bool { return s.client.Configured() }
 
-func (s *itadSource) Fetch(ctx context.Context) ([]Item, error) {
+func (s *itadSource) Fetch(ctx context.Context) (Snapshot, error) {
 	rows, err := s.client.Giveaways(ctx)
 	if err != nil {
-		return nil, err
+		return Snapshot{}, err
 	}
 	valid := rows[:0]
 	for _, row := range rows {
@@ -37,15 +37,15 @@ func (s *itadSource) Fetch(ctx context.Context) ([]Item, error) {
 		}
 	}
 	if len(valid) == 0 {
-		return nil, nil
+		return Snapshot{}, nil
 	}
 	now := s.now()
 	ids, newLookups, err := s.lookupProducts(ctx, valid, now)
 	if err != nil {
-		return nil, err
+		return Snapshot{}, err
 	}
 	if err := s.storeLookups(ctx, newLookups, now); err != nil {
-		return nil, err
+		return Snapshot{}, err
 	}
 	items := make([]Item, 0, len(valid))
 	for _, row := range valid {
@@ -63,7 +63,7 @@ func (s *itadSource) Fetch(ctx context.Context) ([]Item, error) {
 		}
 		items = append(items, item)
 	}
-	return items, nil
+	return Snapshot{Items: items}, nil
 }
 
 func (s *itadSource) storeLookups(ctx context.Context, lookups map[string]productIDs, now time.Time) error {

@@ -7,14 +7,17 @@ import (
 	"database/sql"
 	"encoding/json"
 	"slices"
+	"time"
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/library"
 )
 
 type Response struct {
-	Configured   bool           `json:"configured"`
-	UpdatedAt    *int64         `json:"updatedAt"`
+	Configured bool   `json:"configured"`
+	UpdatedAt  *int64 `json:"updatedAt"`
+	// Refreshing means a newer Epic snapshot is on its way: ask again shortly.
+	Refreshing   bool           `json:"refreshing"`
 	UnownedCount int            `json:"unownedCount"`
 	Giveaways    []Giveaway     `json:"giveaways"`
 	Sources      []SourceStatus `json:"sources"`
@@ -25,6 +28,9 @@ type SourceStatus struct {
 	Enabled   bool   `json:"enabled"`
 	UpdatedAt *int64 `json:"updatedAt"`
 	OK        bool   `json:"ok"`
+	// NextSwitchAt is when the next offer is due. It is in the past while the
+	// server still waits for that offer.
+	NextSwitchAt *int64 `json:"nextSwitchAt"`
 }
 
 type Giveaway struct {
@@ -63,9 +69,15 @@ type Game struct {
 
 func (s *Service) List(ctx context.Context, userID int64, scope library.Scope, mature bool) (Response, error) {
 	out := Response{Configured: s.Configured(), Giveaways: []Giveaway{}}
+	// Look before reading the rows: a refresh that finishes in between has
+	// newer rows than this response.
+	out.Refreshing = s.sourceEnabled(sourceEpic) && s.workers[sourceEpic].active()
 	rows, games, err := s.snapshot(ctx, mature, &out)
 	if err != nil {
 		return out, err
+	}
+	if s.refreshOnRead(out.Sources) {
+		out.Refreshing = true
 	}
 	rows, games, err = deduplicate(rows, games)
 	if err != nil {
@@ -117,6 +129,21 @@ func (s *Service) List(ctx context.Context, userID int64, scope library.Scope, m
 	return out, nil
 }
 
+// refreshOnRead queues an Epic refresh when the snapshot a reader gets is old or
+// lacks an offer that is due. It never waits for Epic.
+func (s *Service) refreshOnRead(sources []SourceStatus) bool {
+	i := slices.IndexFunc(sources, func(status SourceStatus) bool { return status.ID == sourceEpic && status.Enabled })
+	if i < 0 {
+		return false
+	}
+	now, epic := s.now(), sources[i]
+	fresh := epic.UpdatedAt != nil && now.Sub(time.Unix(*epic.UpdatedAt, 0)) < epicStaleAfter
+	if fresh && (epic.NextSwitchAt == nil || *epic.NextSwitchAt > now.Unix()) {
+		return false
+	}
+	return s.workers[sourceEpic].request(now, false)
+}
+
 func (s *Service) snapshot(ctx context.Context, mature bool, out *Response) ([]sqlc.Giveaway, []sqlc.GiveawayGame, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -133,9 +160,15 @@ func (s *Service) snapshot(ctx context.Context, mature bool, out *Response) ([]s
 		bySource[state.Source] = state
 	}
 
+	now := s.now()
 	for _, name := range sourceOrder {
 		state := bySource[name]
 		status := SourceStatus{ID: name, Enabled: s.sourceEnabled(name), UpdatedAt: intPtr(state.UpdatedAt)}
+		if at := state.NextSwitchAt; status.Enabled && at.Valid {
+			if due := time.Unix(at.Int64, 0); due.After(now) || waiting(due, now) {
+				status.NextSwitchAt = &at.Int64
+			}
+		}
 		status.OK = status.Enabled && status.UpdatedAt != nil && !state.LastError.Valid
 		out.Sources = append(out.Sources, status)
 		if out.Configured && status.UpdatedAt != nil && (out.UpdatedAt == nil || *status.UpdatedAt > *out.UpdatedAt) {
@@ -146,7 +179,7 @@ func (s *Service) snapshot(ctx context.Context, mature bool, out *Response) ([]s
 		return nil, nil, nil
 	}
 	rows, err := q.GiveawayList(ctx, sqlc.GiveawayListParams{
-		Now: s.now().Unix(), IncludeMature: flag(mature),
+		Now: now.Unix(), IncludeMature: flag(mature),
 	})
 	if err != nil {
 		return nil, nil, err
@@ -165,7 +198,7 @@ func (s *Service) snapshot(ctx context.Context, mature bool, out *Response) ([]s
 
 // resolveMissingGames resolves stored giveaway games that had no local match
 // when the snapshot was written (for example after a user claims a giveaway and
-// syncs their library before the next hourly giveaway refresh).
+// syncs their library before the next giveaway refresh).
 func (s *Service) resolveMissingGames(ctx context.Context, rows []sqlc.Giveaway, games []sqlc.GiveawayGame) error {
 	var lookups []lookup
 	byID := make(map[int64]sqlc.Giveaway, len(rows))

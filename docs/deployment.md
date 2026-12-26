@@ -420,7 +420,7 @@ With `GGL_STEAMGRIDDB_API_KEY` set, the background matcher fetches community-ran
 
 ## IsThereAnyDeal API key
 
-Epic and Amazon Luna giveaway feeds are enabled by default. ITAD is included when `GGL_ITAD_API_KEY` is set and `itad` is present in `GGL_GIVEAWAY_SOURCES`. The server refreshes at startup and hourly. An admin can queue a refresh with `POST /api/v1/admin/giveaways/refresh` subject to a five-minute manual cooldown.
+Epic and Amazon Luna giveaway feeds are enabled by default. ITAD is included when `GGL_ITAD_API_KEY` is set and `itad` is present in `GGL_GIVEAWAY_SOURCES`. The server refreshes at startup, then ITAD and Luna hourly and Epic every 30 minutes, more often around the time Epic changes its free games. An admin can queue a refresh with `POST /api/v1/admin/giveaways/refresh` subject to a five-minute manual cooldown.
 
 Set `GGL_GIVEAWAY_SOURCES=epic` to use only Epic, or `GGL_GIVEAWAY_SOURCES=itad` with no ITAD key to disable giveaways. The YAML file accepts the same list as `giveaway_sources`. Changes take effect after restart. Luna uses the server's regional catalog and requires Prime to claim games. Epic uses the US storefront.
 

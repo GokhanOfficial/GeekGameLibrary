@@ -214,6 +214,8 @@ export type GiveawaySourceStatus = {
   /** Unix seconds of the last successful non-empty refresh. */
   updatedAt: number | null
   ok: boolean
+  /** When the next offer is due (Unix seconds); in the past while the server still waits for it. */
+  nextSwitchAt: number | null
 }
 
 export type GiveawayShop = {
@@ -264,6 +266,8 @@ export type GiveawaysData = {
   /** At least one source is enabled. */
   configured: boolean
   updatedAt: number | null
+  /** A newer snapshot is on its way; ask again shortly. */
+  refreshing: boolean
   /** Active giveaways with at least one game the caller does not own. */
   unownedCount: number
   /** Always every known source, enabled or not. */

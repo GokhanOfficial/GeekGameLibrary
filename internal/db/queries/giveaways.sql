@@ -1,6 +1,16 @@
 -- name: GiveawayMarkMissing :exec
 UPDATE giveaways SET missing_since = sqlc.arg(now) WHERE source = sqlc.arg(source) AND missing_since IS NULL;
 
+-- name: GiveawayMarkEnded :exec
+UPDATE giveaways SET missing_since = sqlc.arg(now)
+WHERE source = sqlc.arg(source) AND external_id = sqlc.arg(external_id) AND missing_since IS NULL;
+
+-- The first row is the running or last offer that ends latest.
+-- name: GiveawayRuns :many
+SELECT external_id, published_at, expires_at, missing_since FROM giveaways
+WHERE source = sqlc.arg(source)
+ORDER BY missing_since IS NOT NULL, expires_at DESC;
+
 -- name: GiveawayUpsert :one
 INSERT INTO giveaways (source, external_id, title, shop_id, shop_name, shop_store, redeem_store, requires,
                        url, details_url, is_mature, published_at, expires_at, note, last_seen_at)
@@ -27,6 +37,13 @@ DELETE FROM giveaways WHERE source = sqlc.arg(source)
 -- name: GiveawaySetUpdatedAt :exec
 INSERT INTO giveaway_sync (source, updated_at) VALUES (?, ?)
 ON CONFLICT(source) DO UPDATE SET updated_at = excluded.updated_at, last_error = NULL;
+
+-- name: GiveawaySetNextSwitch :exec
+INSERT INTO giveaway_sync (source, next_switch_at, next_switch_offer) VALUES (?, ?, ?)
+ON CONFLICT(source) DO UPDATE SET next_switch_at = excluded.next_switch_at, next_switch_offer = excluded.next_switch_offer;
+
+-- name: GiveawayNextSwitch :one
+SELECT next_switch_at, next_switch_offer FROM giveaway_sync WHERE source = ?;
 
 -- name: GiveawaySetError :exec
 INSERT INTO giveaway_sync (source, last_error) VALUES (?, ?)

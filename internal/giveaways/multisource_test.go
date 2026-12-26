@@ -63,7 +63,7 @@ func TestSourceHealthAndSnapshotIsolation(t *testing.T) {
 		}
 		return got
 	}
-	if err := svc.refresh(t.Context()); err != nil {
+	if err := svc.refreshAll(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	initial := read()
@@ -76,7 +76,7 @@ func TestSourceHealthAndSnapshotIsolation(t *testing.T) {
 		if stage == 2 {
 			mustExec(t, conn, "INSERT INTO store_products (store,store_product_id,title,game_id,created_at,updated_at) VALUES ('gog','46','Other Platform',13,1,1)")
 		}
-		if err := svc.refresh(t.Context()); (err != nil) != (stage == 1) {
+		if err := svc.refreshAll(t.Context()); (err != nil) != (stage == 1) {
 			t.Fatalf("stage %d refresh = %v", stage, err)
 		}
 		got := read()
@@ -199,7 +199,7 @@ func TestEpicTitleFallbackAndReadTimeResolution(t *testing.T) {
 	scope := library.Scope{Group: true, GroupID: 1}
 
 	// Refresh before anyone owns the games: stored game_id is NULL.
-	if err := svc.refresh(t.Context()); err != nil {
+	if err := svc.refreshAll(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	before, err := svc.List(t.Context(), 1, scope, false)
@@ -237,7 +237,7 @@ func TestEpicTitleFallbackAndReadTimeResolution(t *testing.T) {
 
 	// Ambiguous Epic titles (two Epic games with the same normalized title) stay unmatched.
 	mustExec(t, conn, "INSERT INTO store_products (id,store,store_product_id,title,game_id,created_at,updated_at) VALUES (103,'epic','other-real:item','Example Pirates Duplicate',21,1,1)")
-	if err := svc.refresh(t.Context()); err != nil {
+	if err := svc.refreshAll(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	ambig, err := svc.List(t.Context(), 1, scope, false)
