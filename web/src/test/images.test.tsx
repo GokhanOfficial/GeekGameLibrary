@@ -59,6 +59,24 @@ describe('artwork queue', () => {
     expect(images()).toHaveLength(8)
   })
 
+  it('goes on when downloads are stuck, without stopping them', () => {
+    vi.useFakeTimers()
+    try {
+      render(<>{wall(20)}</>)
+      const stuck = requested()
+      act(() => vi.advanceTimersByTime(14_000))
+      expect(requested()).toHaveLength(8)
+      act(() => vi.advanceTimersByTime(1_000))
+      expect(requested()).toHaveLength(16)
+      expect(requested()).toEqual(expect.arrayContaining(stuck))
+      // A late answer of a stuck one does not free a second place.
+      finish(stuck[0]!)
+      expect(requested()).toHaveLength(16)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('does not queue artwork the visitor asked for', () => {
     render(<>{wall(12)}<Cover id={99} priority /></>)
     expect(images().at(-1)).toHaveAttribute('src', '/img/99.jpg')
@@ -174,7 +192,35 @@ describe('data before artwork', () => {
       }
       show(<Stuck />)
       expect(requested()).toHaveLength(0)
-      act(() => vi.advanceTimersByTime(10_000))
+      act(() => vi.advanceTimersByTime(10_100))
+      expect(requested()).toHaveLength(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('still makes way for a search while another request is stuck', () => {
+    vi.useFakeTimers()
+    try {
+      const Page = () => {
+        const [q, setQ] = useState('')
+        useQuery({ queryKey: ['stuck'], queryFn: () => new Promise<string>(() => {}) })
+        useQuery({ queryKey: ['search', q], queryFn: () => new Promise<string>(() => {}), enabled: q !== '' })
+        return <button onClick={() => setQ(`${q}a`)}>search</button>
+      }
+      show(<Page />)
+      act(() => vi.advanceTimersByTime(10_100))
+      expect(requested()).toHaveLength(3)
+
+      fireEvent.click(screen.getByRole('button', { name: 'search' }))
+      act(() => vi.advanceTimersByTime(0))
+      expect(requested()).toHaveLength(0)
+      // The second search has a full hold of its own, whenever the first one started.
+      act(() => vi.advanceTimersByTime(8_000))
+      fireEvent.click(screen.getByRole('button', { name: 'search' }))
+      act(() => vi.advanceTimersByTime(8_000))
+      expect(requested()).toHaveLength(0)
+      act(() => vi.advanceTimersByTime(2_100))
       expect(requested()).toHaveLength(3)
     } finally {
       vi.useRealTimers()

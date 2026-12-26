@@ -2,7 +2,7 @@ import { useQueryClient, type Mutation, type Query } from '@tanstack/react-query
 import { useEffect } from 'react'
 import { holdImages, resumeImages } from '@/lib/images'
 
-/** A server that takes longer than this no longer keeps artwork waiting. */
+/** A request that takes longer than this no longer keeps artwork waiting. */
 const LONGEST_HOLD_MS = 10_000
 /** Lets the answer reach the screen first, so artwork it replaces is not asked for again. */
 const RESUME_DELAY_MS = 50
@@ -32,27 +32,45 @@ export function useDataBeforeImages() {
   useEffect(() => {
     const queries = client.getQueryCache()
     const mutations = client.getMutationCache()
-    let waiting = false
-    let limit: number | undefined
+    /**
+     * What the visitor waits for, with the timer that ends its hold; undefined once
+     * it ended. Each request has its own, so a stuck one does not cost later ones theirs.
+     */
+    const open = new Map<Query | Mutation, number | undefined>()
+    let holding = false
     let resume: number | undefined
 
-    const check = () => {
-      const now = queries.getAll().some(awaited) || mutations.getAll().some(sending)
-      if (now === waiting) return
-      waiting = now
-      window.clearTimeout(limit)
+    const update = () => {
+      const now = [...open.values()].some((timer) => timer !== undefined)
+      if (now === holding) return
+      holding = now
       window.clearTimeout(resume)
-      if (now) {
-        holdImages()
-        limit = window.setTimeout(resumeImages, LONGEST_HOLD_MS)
-      } else resume = window.setTimeout(resumeImages, RESUME_DELAY_MS)
+      if (now) holdImages()
+      else resume = window.setTimeout(resumeImages, RESUME_DELAY_MS)
+    }
+
+    const check = () => {
+      const current = new Set([...queries.getAll().filter(awaited), ...mutations.getAll().filter(sending)])
+      for (const [request, timer] of open) {
+        if (current.has(request)) continue
+        window.clearTimeout(timer)
+        open.delete(request)
+      }
+      for (const request of current) {
+        if (open.has(request)) continue
+        open.set(request, window.setTimeout(() => {
+          open.set(request, undefined)
+          update()
+        }, LONGEST_HOLD_MS))
+      }
+      update()
     }
 
     const stop = [queries.subscribe(check), mutations.subscribe(check)]
     check()
     return () => {
       for (const unsubscribe of stop) unsubscribe()
-      window.clearTimeout(limit)
+      for (const timer of open.values()) window.clearTimeout(timer)
       window.clearTimeout(resume)
       resumeImages()
     }

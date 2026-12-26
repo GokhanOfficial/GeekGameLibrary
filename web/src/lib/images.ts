@@ -5,10 +5,18 @@
  * answers 503 (a blank cover) after five seconds in its queue.
  */
 const MAX_DOWNLOADS = 8
+/** A download that takes longer than this goes on, but no longer keeps others waiting. */
+const LONGEST_SLOT_MS = 15_000
 /** How far outside the window a cover starts to load. */
 const NEAR = '600px'
 
-type Artwork = { urgent: boolean; near: boolean; started: boolean }
+type Artwork = {
+  urgent: boolean
+  near: boolean
+  started: boolean
+  /** The timer that ends its turn; set while it counts towards `MAX_DOWNLOADS`. */
+  slot?: number
+}
 
 /** Artwork on the page that has not finished loading, in the order it appeared. */
 const unfinished = new Map<HTMLImageElement, Artwork>()
@@ -28,14 +36,25 @@ function start(img: HTMLImageElement, art: Artwork) {
   const src = parked.get(img)
   if (src === undefined) return
   art.started = true
+  if (!art.urgent) {
+    art.slot = window.setTimeout(() => {
+      art.slot = undefined
+      startNext()
+    }, LONGEST_SLOT_MS)
+  }
   parked.delete(img)
   img.setAttribute('src', src)
+}
+
+function freeSlot(art: Artwork) {
+  window.clearTimeout(art.slot)
+  art.slot = undefined
 }
 
 function startNext() {
   if (held) return
   let running = 0
-  for (const art of unfinished.values()) if (art.started && !art.urgent) running++
+  for (const art of unfinished.values()) if (art.slot !== undefined) running++
   for (const [img, art] of unfinished) {
     if (art.started) continue
     if (art.urgent) start(img, art)
@@ -47,7 +66,11 @@ function startNext() {
 }
 
 function finish(img: HTMLImageElement) {
-  if (unfinished.delete(img)) startNext()
+  const art = unfinished.get(img)
+  if (!art) return
+  freeSlot(art)
+  unfinished.delete(img)
+  startNext()
 }
 
 let nearby: IntersectionObserver | null = null
@@ -105,6 +128,7 @@ export function holdImages() {
   for (const [img, art] of unfinished) {
     if (!art.started || img.complete) continue
     art.started = false
+    freeSlot(art)
     park(img)
   }
 }
