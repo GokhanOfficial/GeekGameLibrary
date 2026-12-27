@@ -420,7 +420,7 @@ func (s *Service) run(ctx context.Context, id int64) {
 		s.handleFetchError(ctx, log, acct, ferr, retry)
 		return
 	}
-	if err := s.apply(ctx, acct, res.Items); err != nil {
+	if err := s.apply(ctx, acct, res.Items, res.UnresolvedIDs); err != nil {
 		if ctx.Err() == nil {
 			log.ErrorContext(ctx, "sync: applying library failed", "err", err)
 			s.setFailure(ctx, acct, StatusError, CodeSyncFailed, msgSyncFailed, min(retry, failureRetryMax))
@@ -492,11 +492,12 @@ func (s *Service) setFailure(ctx context.Context, acct sqlc.StoreAccount, status
 // Safety (D13): an empty fetch for an account that previously had items
 // changes nothing but the status. A non-empty fetch upserts everything in one
 // transaction, marks absent ownerships missing, clears the mark on returning
-// ones and purges rows missing for more than MissingGrace.
-func (s *Service) apply(ctx context.Context, acct sqlc.StoreAccount, fetched []stores.OwnedItem) error {
+// ones and purges rows missing for more than MissingGrace. Owned products among
+// unresolved, which the store listed without catalog data, count as present.
+func (s *Service) apply(ctx context.Context, acct sqlc.StoreAccount, fetched []stores.OwnedItem, unresolved []string) error {
 	items := dedupe(fetched)
 	interval := s.intervalAt(ctx)
-	if len(items) == 0 && acct.ItemCount > 0 {
+	if len(items) == 0 && len(unresolved) == 0 && acct.ItemCount > 0 {
 		s.setFailure(ctx, acct, StatusWarning, CodeEmptyFetch, msgEmptyFetch, interval)
 		return nil
 	}
@@ -547,6 +548,18 @@ func (s *Service) apply(ctx context.Context, acct sqlc.StoreAccount, fetched []s
 			return fmt.Errorf("upsert ownership: %w", err)
 		}
 	}
+	for _, id := range unresolved {
+		pid, err := q.SyncKeepOwned(ctx, sqlc.SyncKeepOwnedParams{
+			At: now.Unix(), AccountID: acct.ID, Store: acct.Store, StoreProductID: id,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("keep owned: %w", err)
+		}
+		seen[pid] = struct{}{}
+	}
 	for _, pid := range existing {
 		if _, ok := seen[pid]; ok {
 			continue
@@ -573,7 +586,7 @@ func (s *Service) apply(ctx context.Context, acct sqlc.StoreAccount, fetched []s
 		}
 	}
 	if err := q.SyncSetSuccess(ctx, sqlc.SyncSetSuccessParams{
-		ItemCount: int64(len(items)), At: sql.NullInt64{Int64: now.Unix(), Valid: true},
+		ItemCount: int64(len(seen)), At: sql.NullInt64{Int64: now.Unix(), Valid: true},
 		NextSyncAt: s.nextAfter(interval), ID: acct.ID,
 	}); err != nil {
 		return fmt.Errorf("record success: %w", err)

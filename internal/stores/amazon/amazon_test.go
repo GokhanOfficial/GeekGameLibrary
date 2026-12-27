@@ -48,6 +48,7 @@ type fake struct {
 	// token refresh
 	refreshStatus int
 	refreshes     int
+	refreshError  string // body of a failing refresh; "" = InvalidValue
 	// deregistration
 	deregisterStatus int
 	deregistered     []string
@@ -137,7 +138,11 @@ func (f *fake) handleToken(w http.ResponseWriter, r *http.Request) {
 	}
 	if f.refreshStatus != 0 {
 		w.WriteHeader(f.refreshStatus)
-		_, _ = w.Write([]byte(`{"error":"InvalidValue","error_description":"secret-detail-should-not-leak"}`))
+		body := f.refreshError
+		if body == "" {
+			body = `{"error":"InvalidValue","error_description":"secret-detail-should-not-leak"}`
+		}
+		_, _ = w.Write([]byte(body))
 		return
 	}
 	_, _ = w.Write(fixture(f.t, "token_refresh.json"))
@@ -520,6 +525,37 @@ func TestFetchLibraryRefreshRejected(t *testing.T) {
 			t.Fatalf("err = %v, want ErrUpstream", err)
 		}
 	})
+}
+
+// Only Amazon saying that the token is bad disconnects the account.
+func TestFetchLibraryRefreshErrorClasses(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   error
+	}{
+		{"html 403", http.StatusForbidden, `<html>InvalidToken</html>`, stores.ErrUpstream},
+		{"html 400", http.StatusBadRequest, `<html></html>`, stores.ErrUpstream},
+		{"no code", http.StatusUnauthorized, `{}`, stores.ErrUpstream},
+		{"invalid client", http.StatusBadRequest, `{"error":"invalid_client"}`, stores.ErrUpstream},
+		{"other code", http.StatusBadRequest, `{"response":{"error":{"code":"MissingValue"}}}`, stores.ErrUpstream},
+		{"invalid token", http.StatusUnauthorized, `{"error":"InvalidToken"}`, stores.ErrNeedsReauth},
+		{"invalid token, OAuth spelling", http.StatusBadRequest, `{"error":"invalid_token"}`, stores.ErrNeedsReauth},
+		{"invalid grant", http.StatusBadRequest, `{"error":"invalid_grant"}`, stores.ErrNeedsReauth},
+		{"nested", http.StatusForbidden, `{"response":{"error":{"code":"InvalidToken","message":"x"}}}`, stores.ErrNeedsReauth},
+		{"nested unauthorized", http.StatusUnauthorized, `{"response":{"error":{"code":"Unauthorized"}}}`, stores.ErrNeedsReauth},
+		{"rate limited", http.StatusTooManyRequests, `{"error":"InvalidToken"}`, stores.ErrRateLimited},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake(t)
+			f.refreshStatus, f.refreshError = tc.status, tc.body
+			_, err := f.connector().FetchLibrary(context.Background(), acct, credsBlob(t, "", time.Time{}))
+			if !errors.Is(err, tc.want) || errors.Is(err, stores.ErrNeedsReauth) != errors.Is(tc.want, stores.ErrNeedsReauth) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+		})
+	}
 }
 
 func TestFetchLibraryRefreshedCredentialsSurviveLaterFailure(t *testing.T) {

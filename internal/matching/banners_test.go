@@ -5,12 +5,14 @@ package matching
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/dbtest"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/igdb"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/steamgriddb"
 )
 
 type fakeSGDB struct {
@@ -19,22 +21,26 @@ type fakeSGDB struct {
 	byTitle    map[string]string
 	steamCalls int
 	titleCalls int
+	// emptySteam and failedSteam are the AppIDs answered that way.
+	emptySteam, failedSteam []string
 }
 
 func (f *fakeSGDB) Configured() bool { return f.configured }
 
-func (f *fakeSGDB) BannersBySteamIDs(_ context.Context, appIDs []string) (map[string]string, error) {
+func (f *fakeSGDB) BannersBySteamIDs(_ context.Context, appIDs []string) (steamgriddb.SteamBannerResult, error) {
 	f.steamCalls++
-	out := map[string]string{}
+	out := steamgriddb.SteamBannerResult{Found: map[string]string{}, KnownEmpty: map[string]bool{}, Failed: map[string]bool{}}
 	for _, id := range appIDs {
 		if u := f.bySteam[id]; u != "" {
-			out[id] = u
+			out.Found[id] = u
 		}
+		out.KnownEmpty[id] = slices.Contains(f.emptySteam, id)
+		out.Failed[id] = slices.Contains(f.failedSteam, id)
 	}
 	return out, nil
 }
 
-func (f *fakeSGDB) BannerByTitle(_ context.Context, title string) (string, error) {
+func (f *fakeSGDB) BannerByTitle(_ context.Context, title string, _ func(string) string) (string, error) {
 	f.titleCalls++
 	return f.byTitle[title], nil
 }
@@ -164,13 +170,13 @@ type blockedSGDB struct {
 	entered, release chan struct{}
 }
 
-func (f *blockedSGDB) BannersBySteamIDs(ctx context.Context, ids []string) (map[string]string, error) {
+func (f *blockedSGDB) BannersBySteamIDs(ctx context.Context, ids []string) (steamgriddb.SteamBannerResult, error) {
 	close(f.entered)
 	select {
 	case <-f.release:
-		return map[string]string{"1": "https://example.com/stale.jpg"}, nil
+		return steamgriddb.SteamBannerResult{Found: map[string]string{"1": "https://example.com/stale.jpg"}}, nil
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return steamgriddb.SteamBannerResult{}, ctx.Err()
 	}
 }
 
@@ -222,5 +228,123 @@ func TestBannerBatchAllowsAdminChanges(t *testing.T) {
 				t.Fatal("stale banner batch applied")
 			}
 		})
+	}
+}
+
+func TestSteamBannerOutcomes(t *testing.T) {
+	h, sg := bannerHarness(t, 0)
+	for id, title := range map[string]string{"1": "Empty", "2": "Failed With Title", "3": "Failed", "4": "Unknown"} {
+		h.steam(id, title)
+	}
+	sg.emptySteam, sg.failedSteam = []string{"1"}, []string{"2", "3"}
+	for _, title := range []string{"Empty", "Failed With Title", "Unknown"} {
+		sg.byTitle[title] = "https://cdn2.steamgriddb.com/grid/title.png"
+	}
+	if _, err := h.svc.MatchUnmatched(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := h.svc.RefreshBanners(t.Context()); n != 2 || err != nil {
+		t.Fatalf("RefreshBanners = %d, %v; want 2, nil", n, err)
+	}
+	// SteamGridDB knows the game and has no grid: a title search could only
+	// find another game's.
+	if slices.Contains(sg.requested, "Empty") {
+		t.Error("searched by title for a game known to have no grid")
+	}
+	checked := func(title string) int64 {
+		return int64(h.count(`SELECT sgdb_checked_at FROM games WHERE title = ?`, title))
+	}
+	if got := checked("Empty"); got != h.now.Unix() {
+		t.Errorf("empty game checked at %d, want now", got)
+	}
+	if got, want := checked("Failed"), h.now.Add(bannerRetry-MetadataMaxAge).Unix(); got != want {
+		t.Errorf("failed game checked at %d, want %d (retry in 6 hours)", got, want)
+	}
+}
+
+// D28: store artwork outranks the IGDB fallback, and a new Steam AppID is worth
+// another SteamGridDB lookup.
+func TestAttachedSteamProductUpgradesHeroAndRequeuesBanner(t *testing.T) {
+	const store = "https://cdn.example.com/header.jpg"
+	attach := map[string]func(h *harness) int64{
+		"by IGDB id": func(h *harness) int64 {
+			h.fake.ids[steamRef("1")] = 5
+			return h.steam("1", "Example Quest")
+		},
+		"by title": func(h *harness) int64 { return h.steam("1", "Example Quest") },
+		"absorbed": func(h *harness) int64 {
+			p := h.steam("1", "Example Quest")
+			other := h.game("Example Quest", 0)
+			h.place(p, other, "new")
+			h.exec(`UPDATE games SET hero_url = ? WHERE id = ?`, store, other)
+			return p
+		},
+	}
+	for name, add := range attach {
+		for _, source := range []string{"igdb", "store", "steamgriddb"} {
+			t.Run(name+"/"+source, func(t *testing.T) {
+				h := newHarness(t)
+				game := h.game("Example Quest", 5)
+				h.exec(`UPDATE games SET hero_url = 'https://example.com/old.jpg', hero_source = ?, sgdb_checked_at = 1 WHERE id = ?`, source, game)
+				p := add(h)
+				h.exec(`UPDATE store_products SET hero_url = ? WHERE id = ?`, store, p)
+				h.sync()
+				h.reconcile()
+				if g, _, _ := h.gameOf(p); g != game {
+					t.Fatalf("product in game %d, want %d", g, game)
+				}
+				wantHero, wantSource, wantPending := "https://example.com/old.jpg", source, int64(1)
+				if source == "igdb" {
+					wantHero, wantSource = store, "store"
+				}
+				if source == "steamgriddb" {
+					wantPending = 0
+				}
+				if h.count(`SELECT COUNT(*) FROM games WHERE id = ? AND hero_url = ? AND hero_source = ?`, game, wantHero, wantSource) != 1 {
+					t.Errorf("hero is not %s from %s", wantHero, wantSource)
+				}
+				if n, err := h.svc.PendingBanners(t.Context()); n != wantPending || err != nil {
+					t.Errorf("PendingBanners = %d, %v; want %d", n, err, wantPending)
+				}
+			})
+		}
+	}
+}
+
+func TestOtherStoresDoNotRequeueBanner(t *testing.T) {
+	h := newHarness(t)
+	game := h.game("Example Quest", 5)
+	h.exec(`UPDATE games SET sgdb_checked_at = 1 WHERE id = ?`, game)
+	h.epic("e", "Example Quest")
+	h.sync()
+	if n, _ := h.svc.PendingBanners(t.Context()); n != 0 {
+		t.Fatalf("PendingBanners = %d, want 0", n)
+	}
+}
+
+// steamDuringLookup attaches a Steam product while the banner lookup runs.
+type steamDuringLookup struct {
+	fakeSGDB
+	attach func()
+}
+
+func (f *steamDuringLookup) BannerByTitle(context.Context, string, func(string) string) (string, error) {
+	f.attach()
+	return "", nil
+}
+
+func TestSteamProductAttachedDuringLookupStaysQueued(t *testing.T) {
+	h := newHarness(t)
+	h.epic("e", "Example Quest")
+	h.sync()
+	h.svc.sgdb = &steamDuringLookup{fakeSGDB: fakeSGDB{configured: true}, attach: func() {
+		h.steam("1", "Example Quest")
+		h.sync()
+	}}
+	if _, err := h.svc.RefreshBanners(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := h.svc.PendingBanners(t.Context()); n != 1 {
+		t.Fatalf("PendingBanners = %d, want 1: the lookup did not know the AppID", n)
 	}
 }

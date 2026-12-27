@@ -32,8 +32,9 @@ type fake struct {
 
 	mu sync.Mutex
 	// token endpoint
-	exchangeStatus int // 0 = 200 with token_exchange.json
-	refreshStatus  int // 0 = 200 with token_refresh.json
+	exchangeStatus int    // 0 = 200 with token_exchange.json
+	refreshStatus  int    // 0 = 200 with token_refresh.json
+	tokenError     string // body of a failing token call; "" = invalid_grant
 	grants         []string
 	codes          []string
 	tokenQueries   []string
@@ -133,15 +134,16 @@ func (f *fake) handleToken(w http.ResponseWriter, r *http.Request) {
 	default:
 		f.t.Errorf("token: unexpected grant %q", grant)
 	}
-	switch status {
-	case 0:
+	if status == 0 {
 		f.writeJSON(w, file)
-	case http.StatusBadRequest:
-		w.WriteHeader(status)
-		_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"secret-detail-should-not-leak"}`))
-	default:
-		w.WriteHeader(status)
+		return
 	}
+	body := f.tokenError
+	if body == "" {
+		body = `{"error":"invalid_grant","error_description":"secret-detail-should-not-leak"}`
+	}
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(body))
 }
 
 func (f *fake) handleUserData(w http.ResponseWriter, r *http.Request) {
@@ -435,6 +437,10 @@ func TestFetchLibraryValidToken(t *testing.T) {
 	if len(res.Items) != 2 {
 		t.Fatalf("items = %d, want 2: %+v", len(res.Items), res.Items)
 	}
+	// The products API left out 1004; 1003 is known to be a DLC.
+	if !slices.Equal(res.UnresolvedIDs, []string{"1004"}) {
+		t.Fatalf("unresolved = %v, want 1004", res.UnresolvedIDs)
+	}
 	a, b := res.Items[0], res.Items[1]
 	if a.ProductID != "1001" || a.Title != "Fake Quest: Enhanced Edition" {
 		t.Fatalf("item 0 = %+v", a)
@@ -523,7 +529,33 @@ func TestFetchLibraryRefreshInvalidGrant(t *testing.T) {
 	assertNoLeak(t, err, f)
 }
 
-// Only a 400/401 from the token endpoint means the grant is bad. GOG failing
+// Only GOG saying invalid_grant disconnects the account.
+func TestFetchLibraryRefreshErrorClasses(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   error
+	}{
+		{"html 403", http.StatusForbidden, `<html>invalid_grant</html>`, stores.ErrUpstream},
+		{"html 400", http.StatusBadRequest, `<html>invalid_grant</html>`, stores.ErrUpstream},
+		{"empty 401", http.StatusUnauthorized, ` `, stores.ErrUpstream},
+		{"invalid client", http.StatusUnauthorized, `{"error":"invalid_client"}`, stores.ErrUpstream},
+		{"invalid grant 400", http.StatusBadRequest, `{"error":"invalid_grant"}`, stores.ErrNeedsReauth},
+		{"invalid grant 401", http.StatusUnauthorized, `{"error":"invalid_grant"}`, stores.ErrNeedsReauth},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake(t)
+			f.refreshStatus, f.tokenError = tc.status, tc.body
+			_, err := f.connector().FetchLibrary(context.Background(), acct, credsBlob(t, "", "fake-refresh-0", time.Time{}))
+			if !errors.Is(err, tc.want) || errors.Is(err, stores.ErrNeedsReauth) != errors.Is(tc.want, stores.ErrNeedsReauth) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// An invalid_grant from the token endpoint means the grant is bad. GOG failing
 // (5xx) or being unreachable must not force a re-link (mirrors lutris
 // 4088cf9: keep credentials when the refresh cannot reach GOG).
 func TestFetchLibraryRefreshTransientFailureKeepsLink(t *testing.T) {

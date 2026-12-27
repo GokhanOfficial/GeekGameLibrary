@@ -19,16 +19,11 @@ type giveawayIdentity struct {
 func deduplicate(rows []sqlc.Giveaway, games []sqlc.GiveawayGame) ([]sqlc.Giveaway, []sqlc.GiveawayGame, error) {
 	stores := make(map[int64]string, len(rows))
 	for _, row := range rows {
-		if row.RedeemStore.Valid {
-			stores[row.ID] = row.RedeemStore.String
-		}
+		stores[row.ID] = row.RedeemStore.String
 	}
 	identities := make(map[int64][]giveawayIdentity, len(stores))
 	for _, game := range games {
 		store := stores[game.GiveawayID]
-		if store == "" {
-			continue
-		}
 		var ids productIDs
 		if err := json.Unmarshal([]byte(game.StoreIds), &ids); err != nil {
 			return nil, nil, err
@@ -39,26 +34,45 @@ func deduplicate(rows []sqlc.Giveaway, games []sqlc.GiveawayGame) ([]sqlc.Giveaw
 	slices.SortStableFunc(ordered, func(a, b sqlc.Giveaway) int {
 		return cmp.Compare(priority(a, identities[a.ID]), priority(b, identities[b.ID]))
 	})
-	accepted := make(map[string][]sqlc.Giveaway)
+	accepted := make(map[giveawayGroup][]sqlc.Giveaway)
 	dropped := make(map[int64]bool)
 	for _, row := range ordered {
-		store := stores[row.ID]
-		if store == "" {
+		groups := groupsOf(row)
+		for _, group := range groups {
+			dropped[row.ID] = dropped[row.ID] || slices.ContainsFunc(accepted[group], func(other sqlc.Giveaway) bool {
+				return row.Source != other.Source && overlaps(row, other) && sameGames(identities[row.ID], identities[other.ID])
+			})
+		}
+		if dropped[row.ID] {
 			continue
 		}
-		for _, other := range accepted[store] {
-			if row.Source != other.Source && overlaps(row, other) && sameGames(identities[row.ID], identities[other.ID]) {
-				dropped[row.ID] = true
-				break
-			}
-		}
-		if !dropped[row.ID] {
-			accepted[store] = append(accepted[store], row)
+		for _, group := range groups {
+			accepted[group] = append(accepted[group], row)
 		}
 	}
 	rows = slices.DeleteFunc(rows, func(row sqlc.Giveaway) bool { return dropped[row.ID] })
 	games = slices.DeleteFunc(games, func(game sqlc.GiveawayGame) bool { return dropped[game.GiveawayID] })
 	return rows, games, nil
+}
+
+// giveawayGroup names giveaways that can be the same one: those redeemed at one
+// store and, whatever store redeems them, those of Prime Gaming.
+type giveawayGroup struct {
+	redeemStore string
+	prime       bool
+}
+
+func groupsOf(row sqlc.Giveaway) []giveawayGroup {
+	var groups []giveawayGroup
+	if row.RedeemStore.String != "" {
+		groups = append(groups, giveawayGroup{redeemStore: row.RedeemStore.String})
+	}
+	// ITAD names only the shop that gives a game away, while Luna also knows
+	// that it is redeemed on GOG or Epic.
+	if row.ShopStore.String == "amazon" && (row.Source == sourceLuna || row.Source == sourceITAD) {
+		groups = append(groups, giveawayGroup{prime: true})
+	}
+	return groups
 }
 
 func priority(row sqlc.Giveaway, games []giveawayIdentity) int {

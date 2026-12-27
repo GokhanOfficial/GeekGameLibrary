@@ -578,14 +578,16 @@ func TestFetchLibraryBadSteamID(t *testing.T) {
 
 func TestArtworkFailureNeverFailsFetch(t *testing.T) {
 	tests := []struct {
-		name   string
-		status int
-		body   string
+		name    string
+		status  int
+		body    string
+		classic bool // the answer proves there are no hashed assets
 	}{
-		{"server error", http.StatusInternalServerError, ""},
-		{"rate limited", http.StatusTooManyRequests, ""},
-		{"garbage body", http.StatusOK, "not json"},
-		{"hostile asset paths", http.StatusOK, `{"response":{"store_items":[{"id":10001,"success":1,"assets":{"asset_url_format":"https://evil.example.com/${FILENAME}","library_capsule":"x.jpg"}},{"id":10002,"success":1,"assets":{"asset_url_format":"steam/apps/10002/${FILENAME}","library_capsule":"../../evil.jpg","library_hero":"/abs.jpg"}}]}}`},
+		{"server error", http.StatusInternalServerError, "", false},
+		{"rate limited", http.StatusTooManyRequests, "", false},
+		{"garbage body", http.StatusOK, "not json", false},
+		{"apps left out", http.StatusOK, `{"response":{"store_items":[]}}`, true},
+		{"hostile asset paths", http.StatusOK, `{"response":{"store_items":[{"id":10001,"success":1,"assets":{"asset_url_format":"https://evil.example.com/${FILENAME}","library_capsule":"x.jpg"}},{"id":10002,"success":1,"assets":{"asset_url_format":"steam/apps/10002/${FILENAME}","library_capsule":"../../evil.jpg","library_hero":"/abs.jpg"}}]}}`, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -602,12 +604,14 @@ func TestArtworkFailureNeverFailsFetch(t *testing.T) {
 				t.Fatalf("items = %d", len(res.Items))
 			}
 			for _, it := range res.Items {
-				wantCover := "https://assets.example.com/store_item_assets/steam/apps/" + it.ProductID + "/library_600x900.jpg"
-				if it.CoverURL != wantCover {
-					t.Errorf("%s cover = %q, want classic %q", it.ProductID, it.CoverURL, wantCover)
+				// Without an answer the caller keeps the artwork it has.
+				wantCover, wantHero := "", ""
+				if tt.classic {
+					base := "https://assets.example.com/store_item_assets/steam/apps/" + it.ProductID
+					wantCover, wantHero = base+"/library_600x900.jpg", base+"/header.jpg"
 				}
-				if !strings.HasSuffix(it.HeroURL, "/header.jpg") {
-					t.Errorf("%s hero = %q", it.ProductID, it.HeroURL)
+				if it.CoverURL != wantCover || it.HeroURL != wantHero {
+					t.Errorf("%s artwork = %q, %q; want %q, %q", it.ProductID, it.CoverURL, it.HeroURL, wantCover, wantHero)
 				}
 			}
 		})

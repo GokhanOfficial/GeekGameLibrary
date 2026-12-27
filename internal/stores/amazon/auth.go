@@ -300,11 +300,9 @@ func (c *Connector) refresh(ctx context.Context, cr credentials) (credentials, e
 		RefreshToken string      `json:"refresh_token"`
 		ExpiresIn    json.Number `json:"expires_in"`
 	}
-	err := c.postJSON(ctx, op, c.apiBase+"/auth/token", nil, body, maxSmallBody, &tr)
+	err := c.postToken(ctx, op, c.apiBase+"/auth/token", body, &tr)
 	switch {
-	case errors.Is(err, errRejected) || errors.Is(err, errUnauthorized):
-		// InvalidValue / InvalidToken: the device was deregistered or the
-		// token revoked.
+	case errors.Is(err, errRejected):
 		return credentials{}, fmt.Errorf("refresh token rejected by Amazon: %w", stores.ErrNeedsReauth)
 	case err != nil:
 		return credentials{}, err

@@ -85,6 +85,22 @@ type errorResponse struct {
 	Error     string `json:"error"`
 }
 
+// badGrant reports whether Epic names the grant itself as the problem: an
+// unknown or used code, or a revoked or expired refresh token
+// (errors.com.epicgames.account.auth_token.invalid_refresh_token). A refusal
+// that does not say so, such as a firewall page, must not disconnect accounts.
+func (e errorResponse) badGrant() bool {
+	if e.Error == "invalid_grant" {
+		return true
+	}
+	for _, code := range []string{"invalid_grant", "invalid_refresh_token", "invalid_token", "invalid_code", "token_not_active"} {
+		if strings.Contains(e.ErrorCode, code) {
+			return true
+		}
+	}
+	return false
+}
+
 // token POSTs a grant to the OAuth token endpoint.
 func (c *Connector) token(ctx context.Context, op string, grant url.Values) (tokenResponse, error) {
 	form := url.Values{}
@@ -123,10 +139,8 @@ func (c *Connector) token(ctx context.Context, op string, grant url.Values) (tok
 			return tokenResponse{}, stores.Upstreamf(op, "launcher client rejected")
 		case strings.HasSuffix(e.ErrorCode, "corrective_action_required"):
 			return tokenResponse{}, errCorrective
-		case resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized ||
-			resp.StatusCode == http.StatusForbidden:
-			// invalid_grant: unknown or used code, revoked or expired
-			// refresh token (errors.com.epicgames.account.auth_token.invalid_refresh_token).
+		case e.badGrant() && (resp.StatusCode == http.StatusBadRequest ||
+			resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden):
 			return tokenResponse{}, errBadGrant
 		default:
 			return tokenResponse{}, stores.UpstreamError(op, resp.StatusCode)

@@ -7,9 +7,15 @@ ORDER BY id
 LIMIT ?;
 
 -- Oldest game wins so the result is stable; IGDB-backed games come first, and
--- among the others a game without locked products (a manual decision) wins.
+-- among the others a game without locked products (a manual decision) wins. When
+-- several IGDB games are known under the title (a remake, say) none is chosen.
 -- name: MatchFindGameByTitle :one
-SELECT g.id FROM games g WHERE g.normalized_title = ?
+SELECT g.id FROM games g
+WHERE g.normalized_title = sqlc.arg(title)
+  AND (g.igdb_id IS NULL
+       OR (SELECT COUNT(*) FROM games other
+           WHERE other.igdb_id IS NOT NULL
+             AND (other.normalized_title = sqlc.arg(title) OR other.igdb_normalized_title = sqlc.arg(title))) = 1)
 ORDER BY g.igdb_id IS NULL,
          g.igdb_id IS NULL AND EXISTS (SELECT 1 FROM store_products p WHERE p.game_id = g.id AND p.match_locked = 1),
          g.id
@@ -20,12 +26,26 @@ INSERT INTO games (title, sort_title, normalized_title, cover_url, hero_url, cre
 VALUES (?, ?, ?, ?, ?, ?)
 RETURNING id;
 
--- Fill artwork a game does not have yet; never replaces existing values.
+-- Fill artwork a game does not have yet. Existing values stay, except that a
+-- store hero replaces the IGDB fallback (D28).
 -- name: MatchFillGameArtwork :exec
 UPDATE games
 SET cover_url = COALESCE(cover_url, sqlc.narg(cover_url)),
-    hero_url  = COALESCE(hero_url, sqlc.narg(hero_url))
+    hero_url  = COALESCE(CASE WHEN hero_source != 'igdb' THEN NULLIF(hero_url, '') END, sqlc.narg(hero_url), hero_url),
+    hero_source = CASE WHEN (hero_url IS NULL OR hero_url = '' OR hero_source = 'igdb') AND sqlc.narg(hero_url) IS NOT NULL
+                       THEN 'store' ELSE hero_source END
 WHERE id = sqlc.arg(id);
+
+-- A game that gains a Steam product can be looked up at SteamGridDB by AppID.
+-- name: MatchClearGameBannerCheck :exec
+UPDATE games SET sgdb_checked_at = NULL WHERE id = sqlc.arg(id) AND hero_source != 'steamgriddb';
+
+-- The same for a game about to absorb the unlocked products of another.
+-- name: MatchClearAbsorbingGameBannerCheck :exec
+UPDATE games SET sgdb_checked_at = NULL
+WHERE games.id = sqlc.arg(target_id) AND hero_source != 'steamgriddb'
+  AND EXISTS (SELECT 1 FROM store_products p
+              WHERE p.game_id = sqlc.arg(source_id) AND p.store = 'steam' AND p.match_locked = 0);
 
 -- Locked products are never touched by automation.
 -- name: MatchSetProduct :execrows
@@ -145,7 +165,8 @@ SELECT h.user_id, sqlc.arg(target_id), h.created_at FROM hidden_games h WHERE h.
 -- name: MatchDeleteGame :exec
 DELETE FROM games WHERE id = ?;
 
--- IGDB-backed games due for metadata or completion-time updates.
+-- IGDB-backed games due for metadata or completion-time updates. Those due for
+-- metadata come first, so games waiting only for times cannot hold them back.
 -- name: MatchListGamesNeedingMetadata :many
 WITH candidates AS (
     SELECT id, igdb_id, metadata_updated_at, ttb_checked_at,
@@ -156,7 +177,7 @@ WITH candidates AS (
 )
 SELECT id, igdb_id, metadata_due FROM candidates
 WHERE metadata_due OR ttb_checked_at IS NULL OR ttb_checked_at < sqlc.narg(cutoff)
-ORDER BY metadata_updated_at, id
+ORDER BY metadata_due DESC, metadata_updated_at, id
 LIMIT sqlc.arg(batch_limit);
 
 -- name: MatchApplyTimeToBeat :exec

@@ -125,10 +125,16 @@ func (v *versionParent) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// canonicalID is the version parent when there is one, else the game itself.
-func canonicalID(id int64, parent *versionParent) int64 {
-	if parent != nil && parent.ID > 0 {
-		return parent.ID
+// canonicalID is the game an IGDB entry stands for: its version parent when
+// there is one, the base game of an expanded edition, else the entry itself.
+// Expanded editions ("Final Cut", "Royal") link to the base game through
+// parent_game rather than version_parent; remakes and remasters stay distinct.
+func canonicalID(id int64, version *versionParent, parentGame, gameType int64) int64 {
+	switch {
+	case version != nil && version.ID > 0:
+		return version.ID
+	case gameType == gameTypeExpanded && parentGame > 0:
+		return parentGame
 	}
 	return id
 }
@@ -139,12 +145,14 @@ type externalGameRow struct {
 	Game   *struct {
 		ID            int64          `json:"id"`
 		VersionParent *versionParent `json:"version_parent"`
+		GameType      enumID         `json:"game_type"`
+		ParentGame    int64          `json:"parent_game"`
 	} `json:"game"`
 }
 
 // LookupExternal resolves store references to IGDB game ids. References IGDB
 // does not know are absent from the result. An edition entry resolves to its
-// version parent, so every edition of a game lands on the same canonical game.
+// base game, so every edition of a game lands on the same canonical game.
 // When IGDB lists one uid under several games, the lowest id wins.
 func (c *Client) LookupExternal(ctx context.Context, refs []ExternalRef) (map[ExternalRef]int64, error) {
 	if !c.Configured() {
@@ -175,7 +183,7 @@ func (c *Client) LookupExternal(ctx context.Context, refs []ExternalRef) (map[Ex
 			for i, u := range chunk {
 				quoted[i] = Quote(u)
 			}
-			body := fmt.Sprintf("fields uid,external_game_source,game.id,game.version_parent.id,game.version_parent.version_parent; where external_game_source = %d & uid = (%s) & game != null; limit %d;",
+			body := fmt.Sprintf("fields uid,external_game_source,game.id,game.version_parent.id,game.version_parent.version_parent,game.game_type,game.parent_game; where external_game_source = %d & uid = (%s) & game != null; limit %d;",
 				src, strings.Join(quoted, ","), pageLimit)
 			data, err := c.query(ctx, "external_games", body)
 			if err != nil {
@@ -193,7 +201,7 @@ func (c *Client) LookupExternal(ctx context.Context, refs []ExternalRef) (map[Ex
 				if !seen[ref] {
 					continue // not asked for
 				}
-				id := canonicalID(row.Game.ID, row.Game.VersionParent)
+				id := canonicalID(row.Game.ID, row.Game.VersionParent, row.Game.ParentGame, row.Game.GameType.ID)
 				if cur, ok := out[ref]; !ok || id < cur {
 					out[ref] = id
 				}

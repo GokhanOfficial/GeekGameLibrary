@@ -366,3 +366,30 @@ func TestTitleMatchingMigrationRequeuesUnmatched(t *testing.T) {
 		t.Fatalf("checked: miss %v hit %v locked %v", h.checkedAt(miss), h.checkedAt(hit), h.checkedAt(locked))
 	}
 }
+
+// A title two IGDB games carry (an original and its remake) says nothing about
+// which one a product is.
+func TestAmbiguousTitleJoinsNoIGDBGame(t *testing.T) {
+	for name, second := range map[string]string{
+		"same title":     `UPDATE games SET normalized_title = 'prey' WHERE igdb_id = 2`,
+		"same IGDB name": `UPDATE games SET igdb_normalized_title = 'prey' WHERE igdb_id = 2`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			a, b := h.game("Prey", 1), h.game("Prey (2017)", 2)
+			h.exec(second)
+			first := h.epic("e1", "Prey")
+			h.sync()
+			own, src, _ := h.gameOf(first)
+			if own == a || own == b || src != "new" || h.gameIGDB(own).Valid {
+				t.Fatalf("product in game %d (%s), want a new one", own, src)
+			}
+			// The next one shares that game instead of adding another.
+			next := h.product("amazon", "a1", "Prey", "", false)
+			h.sync()
+			if g, _, _ := h.gameOf(next); g != own || h.games() != 3 {
+				t.Fatalf("second product in game %d, want %d (%d games)", g, own, h.games())
+			}
+		})
+	}
+}

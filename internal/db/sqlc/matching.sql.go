@@ -117,6 +117,34 @@ func (q *Queries) MatchApplyTimeToBeat(ctx context.Context, arg MatchApplyTimeTo
 	return err
 }
 
+const matchClearAbsorbingGameBannerCheck = `-- name: MatchClearAbsorbingGameBannerCheck :exec
+UPDATE games SET sgdb_checked_at = NULL
+WHERE games.id = ?1 AND hero_source != 'steamgriddb'
+  AND EXISTS (SELECT 1 FROM store_products p
+              WHERE p.game_id = ?2 AND p.store = 'steam' AND p.match_locked = 0)
+`
+
+type MatchClearAbsorbingGameBannerCheckParams struct {
+	TargetID int64
+	SourceID sql.NullInt64
+}
+
+// The same for a game about to absorb the unlocked products of another.
+func (q *Queries) MatchClearAbsorbingGameBannerCheck(ctx context.Context, arg MatchClearAbsorbingGameBannerCheckParams) error {
+	_, err := q.db.ExecContext(ctx, matchClearAbsorbingGameBannerCheck, arg.TargetID, arg.SourceID)
+	return err
+}
+
+const matchClearGameBannerCheck = `-- name: MatchClearGameBannerCheck :exec
+UPDATE games SET sgdb_checked_at = NULL WHERE id = ?1 AND hero_source != 'steamgriddb'
+`
+
+// A game that gains a Steam product can be looked up at SteamGridDB by AppID.
+func (q *Queries) MatchClearGameBannerCheck(ctx context.Context, id int64) error {
+	_, err := q.db.ExecContext(ctx, matchClearGameBannerCheck, id)
+	return err
+}
+
 const matchCopyHidden = `-- name: MatchCopyHidden :exec
 INSERT OR IGNORE INTO hidden_games (user_id, game_id, created_at)
 SELECT h.user_id, ?1, h.created_at FROM hidden_games h WHERE h.game_id = ?2
@@ -200,7 +228,9 @@ func (q *Queries) MatchDeleteGame(ctx context.Context, id int64) error {
 const matchFillGameArtwork = `-- name: MatchFillGameArtwork :exec
 UPDATE games
 SET cover_url = COALESCE(cover_url, ?1),
-    hero_url  = COALESCE(hero_url, ?2)
+    hero_url  = COALESCE(CASE WHEN hero_source != 'igdb' THEN NULLIF(hero_url, '') END, ?2, hero_url),
+    hero_source = CASE WHEN (hero_url IS NULL OR hero_url = '' OR hero_source = 'igdb') AND ?2 IS NOT NULL
+                       THEN 'store' ELSE hero_source END
 WHERE id = ?3
 `
 
@@ -210,14 +240,20 @@ type MatchFillGameArtworkParams struct {
 	ID       int64
 }
 
-// Fill artwork a game does not have yet; never replaces existing values.
+// Fill artwork a game does not have yet. Existing values stay, except that a
+// store hero replaces the IGDB fallback (D28).
 func (q *Queries) MatchFillGameArtwork(ctx context.Context, arg MatchFillGameArtworkParams) error {
 	_, err := q.db.ExecContext(ctx, matchFillGameArtwork, arg.CoverUrl, arg.HeroUrl, arg.ID)
 	return err
 }
 
 const matchFindGameByTitle = `-- name: MatchFindGameByTitle :one
-SELECT g.id FROM games g WHERE g.normalized_title = ?
+SELECT g.id FROM games g
+WHERE g.normalized_title = ?1
+  AND (g.igdb_id IS NULL
+       OR (SELECT COUNT(*) FROM games other
+           WHERE other.igdb_id IS NOT NULL
+             AND (other.normalized_title = ?1 OR other.igdb_normalized_title = ?1)) = 1)
 ORDER BY g.igdb_id IS NULL,
          g.igdb_id IS NULL AND EXISTS (SELECT 1 FROM store_products p WHERE p.game_id = g.id AND p.match_locked = 1),
          g.id
@@ -225,9 +261,10 @@ LIMIT 1
 `
 
 // Oldest game wins so the result is stable; IGDB-backed games come first, and
-// among the others a game without locked products (a manual decision) wins.
-func (q *Queries) MatchFindGameByTitle(ctx context.Context, normalizedTitle string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, matchFindGameByTitle, normalizedTitle)
+// among the others a game without locked products (a manual decision) wins. When
+// several IGDB games are known under the title (a remake, say) none is chosen.
+func (q *Queries) MatchFindGameByTitle(ctx context.Context, title string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, matchFindGameByTitle, title)
 	var id int64
 	err := row.Scan(&id)
 	return id, err
@@ -487,7 +524,7 @@ WITH candidates AS (
 )
 SELECT id, igdb_id, metadata_due FROM candidates
 WHERE metadata_due OR ttb_checked_at IS NULL OR ttb_checked_at < ?1
-ORDER BY metadata_updated_at, id
+ORDER BY metadata_due DESC, metadata_updated_at, id
 LIMIT ?2
 `
 
@@ -502,7 +539,8 @@ type MatchListGamesNeedingMetadataRow struct {
 	MetadataDue int64
 }
 
-// IGDB-backed games due for metadata or completion-time updates.
+// IGDB-backed games due for metadata or completion-time updates. Those due for
+// metadata come first, so games waiting only for times cannot hold them back.
 func (q *Queries) MatchListGamesNeedingMetadata(ctx context.Context, arg MatchListGamesNeedingMetadataParams) ([]MatchListGamesNeedingMetadataRow, error) {
 	rows, err := q.db.QueryContext(ctx, matchListGamesNeedingMetadata, arg.Cutoff, arg.BatchLimit)
 	if err != nil {

@@ -16,17 +16,23 @@ export function TopBar({ query, onQueryChange }: Props) {
   const inputRef = useRef<HTMLInputElement>(null)
   const [value, setValue] = useState(query)
 
-  // Follow external changes (navigation, cleared filters).
-  const [seen, setSeen] = useState(query)
-  if (seen !== query) {
-    setSeen(query)
+  // Follow external changes (navigation, cleared filters), but not the echo of
+  // what was typed here: it is trimmed and would eat the space before the next word.
+  const lastSentRef = useRef(query)
+  useEffect(() => {
+    if (query === lastSentRef.current) return
+    lastSentRef.current = query
     setValue(query)
-  }
+  }, [query])
 
   // Debounce URL updates (and with them library requests) while typing.
   useEffect(() => {
-    if (value === query) return
-    const timer = window.setTimeout(() => onQueryChange(value.trim()), 200)
+    const next = value.trim()
+    if (next === query) return
+    const timer = window.setTimeout(() => {
+      lastSentRef.current = next
+      onQueryChange(next)
+    }, 200)
     return () => window.clearTimeout(timer)
   }, [value, query, onQueryChange])
 
@@ -70,6 +76,7 @@ export function TopBar({ query, onQueryChange }: Props) {
               if (e.key === 'Escape' && value) {
                 e.stopPropagation()
                 setValue('')
+                lastSentRef.current = ''
                 onQueryChange('')
               }
             }}

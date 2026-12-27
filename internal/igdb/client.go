@@ -38,6 +38,7 @@ const (
 	maxTokenBytes     = 16 << 10
 	tokenSafetyMargin = 5 * time.Minute
 	rateLimitRetry    = 1500 * time.Millisecond
+	serverErrorRetry  = 500 * time.Millisecond
 )
 
 // Errors. Messages are safe to show to an operator; wrapped details never hold
@@ -223,7 +224,7 @@ func (c *Client) query(ctx context.Context, endpoint, body string) ([]byte, erro
 		return nil, ErrNotConfigured
 	}
 	stale := ""
-	retried429 := false
+	retried429, retried5xx := false, false
 	for attempt := 0; attempt < 4; attempt++ {
 		tok, err := c.bearer(ctx, stale)
 		if err != nil {
@@ -238,31 +239,44 @@ func (c *Client) query(ctx context.Context, endpoint, body string) ([]byte, erro
 		if err != nil {
 			return nil, err
 		}
-		switch status {
-		case http.StatusOK:
+		switch {
+		case status == http.StatusOK:
 			return out, nil
-		case http.StatusUnauthorized:
+		case status == http.StatusUnauthorized:
 			if stale != "" { // a fresh token was refused as well
 				return nil, fmt.Errorf("igdb: %s: %w", endpoint, ErrAuth)
 			}
 			stale = tok
-		case http.StatusTooManyRequests:
+		case status == http.StatusTooManyRequests:
 			if retried429 {
 				return nil, fmt.Errorf("igdb: %s: %w", endpoint, ErrRateLimited)
 			}
 			retried429 = true
-			t := time.NewTimer(rateLimitRetry)
-			select {
-			case <-t.C:
-			case <-ctx.Done():
-				t.Stop()
-				return nil, fmt.Errorf("igdb: %w", ctx.Err())
+			if err := pause(ctx, rateLimitRetry); err != nil {
+				return nil, err
+			}
+		case status >= 500 && status <= 599 && !retried5xx:
+			retried5xx = true
+			if err := pause(ctx, serverErrorRetry); err != nil {
+				return nil, err
 			}
 		default:
 			return nil, fmt.Errorf("igdb: %s: HTTP %d: %w", endpoint, status, ErrUpstream)
 		}
 	}
 	return nil, fmt.Errorf("igdb: %s: %w", endpoint, ErrUpstream)
+}
+
+// pause waits d or until ctx ends.
+func pause(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("igdb: %w", ctx.Err())
+	}
 }
 
 func (c *Client) do(ctx context.Context, endpoint, body, token string) ([]byte, int, error) {

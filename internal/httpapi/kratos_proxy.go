@@ -62,6 +62,9 @@ func newKratosProxy(d Deps, prefix string) http.Handler {
 			pr.Out.Header.Set("X-Forwarded-Host", pr.In.Host)
 			pr.Out.Header.Set("X-Forwarded-Proto", scheme)
 			pr.Out.Header.Set("X-Forwarded-For", p.clientIP.Resolve(pr.In))
+			// Kratos redirects browsers instead of answering with a status,
+			// which would hide failed logins from the limiter.
+			pr.Out.Header.Set("Accept", "application/json")
 			keepKratosCookies(pr.Out)
 		},
 		ModifyResponse: func(resp *http.Response) error {
@@ -174,17 +177,19 @@ func loginLimitName(body []byte) string {
 	return "#other"
 }
 
-// settleAttempt records the outcome of a login submission. 422 is a correct
-// first factor that still needs a second one.
+// settleAttempt records the outcome of a login submission. A 422 asks for
+// another step and proves nothing about the password, so it keeps the earlier
+// failures. A redirect is never an answer to a JSON client; it counts as a
+// failure.
 func settleAttempt(ctx context.Context, status int) {
 	att, ok := ctx.Value(attemptKey{}).(*auth.Attempt)
 	if !ok {
 		return
 	}
-	switch status {
-	case http.StatusOK, http.StatusUnprocessableEntity:
+	switch {
+	case status == http.StatusOK:
 		att.Succeed()
-	case http.StatusBadRequest, http.StatusUnauthorized:
+	case status == http.StatusBadRequest, status == http.StatusUnauthorized, status >= 300 && status < 400:
 		att.Fail()
 	default:
 		att.Release()

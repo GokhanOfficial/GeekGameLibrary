@@ -342,3 +342,37 @@ func TestMigration00013KeepsGamesAndProducts(t *testing.T) {
 		t.Fatalf("index not rebuilt: %d, %v", id, err)
 	}
 }
+
+func TestMigration00014RequeuesIGDBMatches(t *testing.T) {
+	ctx := t.Context()
+	conn := openTemp(t)
+	provider, err := goose.NewProvider(goose.DialectSQLite3, conn, migrations.FS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.UpTo(ctx, 13); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `INSERT INTO store_products (store, store_product_id, title, igdb_id, igdb_checked_at, match_locked, created_at, updated_at) VALUES
+		('steam', 'matched', 'A', 1, 9, 0, 1, 1), ('gog', 'matched', 'B', 2, 9, 0, 1, 1),
+		('steam', 'locked', 'C', 3, 9, 1, 1, 1), ('gog', 'miss', 'D', NULL, 9, 0, 1, 1), ('epic', 'matched', 'E', 5, 9, 0, 1, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	queued := func() string {
+		t.Helper()
+		var got string
+		if err := conn.QueryRowContext(ctx, `SELECT COALESCE(group_concat(title, ''), '') FROM (SELECT title FROM store_products WHERE igdb_checked_at IS NULL ORDER BY title)`).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if _, err := provider.UpTo(ctx, 14); err != nil {
+		t.Fatal(err)
+	}
+	if got := queued(); got != "AB" {
+		t.Fatalf("queued %q, want the unlocked Steam and GOG matches", got)
+	}
+	if _, err := provider.DownTo(ctx, 13); err != nil {
+		t.Fatal(err)
+	}
+}

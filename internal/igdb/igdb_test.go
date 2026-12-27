@@ -450,6 +450,35 @@ func TestServerErrorIsUpstreamAndSafe(t *testing.T) {
 	}
 }
 
+func TestServerErrorIsRetriedOnce(t *testing.T) {
+	f := newFake(t)
+	var calls atomic.Int32
+	failures := int32(1)
+	f.apiHandler = func(w http.ResponseWriter, _, _ string) {
+		if calls.Add(1) <= failures {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		fmt.Fprint(w, `[{"id":1,"name":"One"}]`)
+	}
+	got, err := f.client().Games(context.Background(), []int64{1})
+	if err != nil || got[1].Name != "One" || calls.Load() != 2 {
+		t.Fatalf("got %v, %v after %d calls", got, err, calls.Load())
+	}
+
+	calls.Store(0)
+	failures = 10
+	if _, err := f.client().Games(context.Background(), []int64{1}); !errors.Is(err, ErrUpstream) || calls.Load() != 2 {
+		t.Fatalf("permanent failure: %v after %d calls, want ErrUpstream after 2", err, calls.Load())
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), serverErrorRetry/5)
+	defer cancel()
+	if _, err := f.client().Games(ctx, []int64{1}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want the backoff to respect the context", err)
+	}
+}
+
 func TestMalformedAndOversizedResponses(t *testing.T) {
 	f := newFake(t)
 	f.apiHandler = func(w http.ResponseWriter, _, _ string) { fmt.Fprint(w, `{"not":"an array"}`) }

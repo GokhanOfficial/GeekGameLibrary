@@ -796,12 +796,12 @@ func BenchmarkSyncApply(b *testing.B) {
 	e := newEnv(b)
 	acct := e.account(b)
 	fetched := items(2000)
-	if err := e.svc.apply(b.Context(), acct, fetched); err != nil {
+	if err := e.svc.apply(b.Context(), acct, fetched, nil); err != nil {
 		b.Fatal(err)
 	}
 	b.ReportAllocs()
 	for b.Loop() {
-		if err := e.svc.apply(b.Context(), acct, fetched); err != nil {
+		if err := e.svc.apply(b.Context(), acct, fetched, nil); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -826,5 +826,74 @@ func TestIdleRunDueDoesNotWaitForWriter(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("idle tick waited for SQLite writer")
+	}
+}
+
+// A store can drop the catalog entry of a game the account still owns.
+func TestOwnedGameWithoutCatalogEntryStaysOwned(t *testing.T) {
+	e := newEnv(t)
+	all := items(3)
+	e.conn.set(stores.LibraryResult{Items: all}, nil)
+	e.sync(t)
+
+	// The third one loses its entry; "999999" was never a known product.
+	delisted := stores.LibraryResult{Items: all[:2], UnresolvedIDs: []string{all[2].ProductID, "999999", all[0].ProductID, all[2].ProductID}}
+	e.conn.set(delisted, nil)
+	for range 2 {
+		e.clock.Add(31 * 24 * time.Hour)
+		e.sync(t)
+		if n := e.liveOwnerships(t); n != 3 {
+			t.Fatalf("%d live ownerships, want 3", n)
+		}
+		if n := e.count(t, `SELECT COUNT(*) FROM ownerships WHERE last_seen_at = ?`, e.clock.Now().Unix()); n != 3 {
+			t.Errorf("%d ownerships seen now, want 3", n)
+		}
+		if a := e.account(t); a.ItemCount != 3 || a.Status != StatusOK {
+			t.Errorf("item_count %d status %q, want 3 ok", a.ItemCount, a.Status)
+		}
+		if n := e.count(t, `SELECT COUNT(*) FROM store_products`); n != 3 {
+			t.Errorf("%d products, want 3: an unresolved id must not create one", n)
+		}
+	}
+
+	// One marked missing earlier comes back.
+	if _, err := e.db.Exec(`UPDATE ownerships SET missing_since = 5`); err != nil {
+		t.Fatal(err)
+	}
+	e.sync(t)
+	if n := e.liveOwnerships(t); n != 3 {
+		t.Fatalf("%d live ownerships after the missing mark, want 3", n)
+	}
+
+	// Without any catalog entry the listing still proves the games are owned.
+	e.conn.set(stores.LibraryResult{UnresolvedIDs: []string{all[0].ProductID, all[1].ProductID, all[2].ProductID}}, nil)
+	e.sync(t)
+	if a := e.account(t); e.liveOwnerships(t) != 3 || a.ItemCount != 3 || a.Status != StatusOK {
+		t.Fatalf("nothing resolved: %d live, item_count %d, status %q", e.liveOwnerships(t), a.ItemCount, a.Status)
+	}
+
+	// A game the listing no longer has is still marked missing.
+	e.conn.set(stores.LibraryResult{Items: all[:2]}, nil)
+	e.sync(t)
+	if n := e.liveOwnerships(t); n != 2 {
+		t.Fatalf("%d live ownerships, want 2", n)
+	}
+}
+
+// Another account's ownership is no proof for this one.
+func TestUnresolvedIDDoesNotGrantOwnership(t *testing.T) {
+	e := newEnv(t)
+	e.conn.set(stores.LibraryResult{Items: items(2)}, nil)
+	e.sync(t)
+	if _, err := e.db.Exec(`INSERT INTO users (id, username, display_name, created_at) VALUES (2, 'bob', 'Bob', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	bob := e.addAccount(t, 2, "ext-bob", []byte(`{"v":1}`))
+	e.conn.set(stores.LibraryResult{Items: items(1), UnresolvedIDs: []string{items(2)[1].ProductID}}, nil)
+	if !e.svc.RunAccount(context.Background(), bob) {
+		t.Fatal("run refused")
+	}
+	if n := e.count(t, `SELECT COUNT(*) FROM ownerships WHERE account_id = ?`, bob); n != 1 {
+		t.Fatalf("bob owns %d products, want 1", n)
 	}
 }

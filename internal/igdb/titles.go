@@ -14,15 +14,17 @@ import (
 )
 
 const (
-	slugBatch        = 50
-	nameBatch        = 50
-	titleBatch       = 25
-	searchLimit      = 10
-	maxTitleLen      = 200
-	platformPC       = 6
-	gameTypeBundle   = 3
-	gameTypeExpanded = 10
-	titleFields      = "fields id,name,slug,version_parent.id,version_parent.version_parent,game_type,parent_game,platforms,alternative_names.name;"
+	slugBatch   = 50
+	nameBatch   = 50
+	titleBatch  = 25
+	searchLimit = 10
+	maxTitleLen = 200
+	// maxSearchFailures searches failing in a row count as an outage.
+	maxSearchFailures = 3
+	platformPC        = 6
+	gameTypeBundle    = 3
+	gameTypeExpanded  = 10
+	titleFields       = "fields id,name,slug,version_parent.id,version_parent.version_parent,game_type,parent_game,platforms,alternative_names.name;"
 )
 
 // notAGame are the game_type (formerly category) values that are never the game
@@ -67,16 +69,32 @@ type titleQuery struct {
 	inputs []string // the caller's spellings
 	clean  string
 	key    string // normalize(clean)
+	base   string // clean without packaging editions
 	slugs  []string
+	names  []string // lower case
 }
+
+// SearchError reports titles whose search failed, or was skipped because
+// searches kept failing. The results of the other titles are valid.
+type SearchError struct {
+	Titles []string
+	Err    error
+}
+
+func (e *SearchError) Error() string {
+	return fmt.Sprintf("%d title searches failed: %v", len(e.Titles), e.Err)
+}
+
+func (e *SearchError) Unwrap() error { return e.Err }
 
 // LookupByTitles resolves product titles to IGDB game ids, for products no
 // external id resolves. normalize reduces a title to its comparison key. The
 // result is keyed by the titles as given; unresolved ones are absent.
 //
 // It first asks, in batches, for games with a matching slug or name. With
-// allowSearch it then searches, one request per title, for the titles that had
-// no candidate at all. A candidate matches by name, alternative name or slug.
+// allowSearch it then searches, title by title, for those that had no candidate
+// at all; when only searches fail, the error is a *SearchError and the result
+// holds everything else. A candidate matches by name, alternative name or slug.
 // A title whose matches are several different games (a remake with the same
 // name, say) stays unresolved, unless only one of them is on PC.
 func (c *Client) LookupByTitles(ctx context.Context, titles []string, normalize func(string) string, allowSearch bool) (map[string]int64, error) {
@@ -95,7 +113,14 @@ func (c *Client) LookupByTitles(ctx context.Context, titles []string, normalize 
 		if key == "" || len(clean) > maxTitleLen {
 			continue
 		}
-		q := &titleQuery{inputs: []string{t}, clean: clean, key: key, slugs: titleSlugs(clean, key)}
+		base := withoutEdition(clean, key, normalize)
+		q := &titleQuery{
+			inputs: []string{t}, clean: clean, key: key, base: base,
+			slugs: titleSlugs(clean, base, key),
+			// Games sharing a name have different slugs ("name--1"), so the
+			// names are asked for too: otherwise ambiguity would go unnoticed.
+			names: distinct(strings.ToLower(clean), strings.ToLower(base), key),
+		}
 		byClean[clean] = q
 		queries = append(queries, q)
 	}
@@ -112,15 +137,11 @@ func (c *Client) LookupByTitles(ctx context.Context, titles []string, normalize 
 		end := start
 		for ; end < len(queries); end++ {
 			q := queries[end]
-			addNames := 1
-			if strings.ToLower(q.clean) != q.key {
-				addNames = 2
-			}
-			if end > start && (end-start >= titleBatch || slugCount+len(q.slugs) > slugBatch || nameCount+addNames > nameBatch) {
+			if end > start && (end-start >= titleBatch || slugCount+len(q.slugs) > slugBatch || nameCount+len(q.names) > nameBatch) {
 				break
 			}
 			slugCount += len(q.slugs)
-			nameCount += addNames
+			nameCount += len(q.names)
 		}
 		if err := c.lookupTitleBatch(ctx, queries[start:end], normalize, assign, &unseen); err != nil {
 			return nil, err
@@ -131,16 +152,54 @@ func (c *Client) LookupByTitles(ctx context.Context, titles []string, normalize 
 	if !allowSearch {
 		return out, nil
 	}
+	var failed []string
+	var lastErr error
+	inARow := 0
 	for _, q := range unseen {
-		rows, err := c.titleRows(ctx, fmt.Sprintf("search %s; %s limit %d;", Quote(q.clean), titleFields, searchLimit))
-		if err != nil {
-			return nil, err
+		if inARow == maxSearchFailures {
+			failed = append(failed, q.inputs...)
+			continue
 		}
-		if id, _ := pickGame(rows, q, normalize); id > 0 {
+		id, err := c.searchTitle(ctx, q, normalize)
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("igdb: %w", ctx.Err())
+		}
+		if err != nil {
+			failed, lastErr = append(failed, q.inputs...), err
+			inARow++
+			continue
+		}
+		inARow = 0
+		if id > 0 {
 			assign(q, id)
 		}
 	}
+	if lastErr != nil {
+		return out, &SearchError{Titles: failed, Err: lastErr}
+	}
 	return out, nil
+}
+
+// searchTitle searches for the title as written and, when no result matches,
+// for its base game or its key. It returns 0 when neither names one game.
+func (c *Client) searchTitle(ctx context.Context, q *titleQuery, normalize func(string) string) (int64, error) {
+	written := strings.ToLower(q.clean)
+	texts := []string{q.clean}
+	if strings.ToLower(q.base) != written {
+		texts = append(texts, q.base)
+	} else if q.key != written {
+		texts = append(texts, q.key)
+	}
+	for _, text := range texts {
+		rows, err := c.titleRows(ctx, fmt.Sprintf("search %s; %s limit %d;", Quote(text), titleFields, searchLimit))
+		if err != nil {
+			return 0, err
+		}
+		if id, matched := pickGame(rows, q, normalize); matched {
+			return id, nil
+		}
+	}
+	return 0, nil
 }
 
 // lookupTitleBatch queries IGDB for batch. If IGDB returns a full page
@@ -157,9 +216,7 @@ func (c *Client) lookupTitleBatch(ctx context.Context, batch []*titleQuery, norm
 				slugs = append(slugs, Quote(s))
 			}
 		}
-		// Games sharing a name have different slugs ("name--1"), so the
-		// names are asked for too: otherwise ambiguity would go unnoticed.
-		for _, n := range []string{strings.ToLower(q.clean), q.key} {
+		for _, n := range q.names {
 			if !seenName[n] {
 				seenName[n] = true
 				names = append(names, "name ~ "+Quote(n))
@@ -216,7 +273,7 @@ func pickGame(rows []titleRow, q *titleQuery, normalize func(string) string) (id
 		if r.ID <= 0 || !r.isGame() || !r.matches(q, normalize) {
 			continue
 		}
-		canon := r.canonicalID()
+		canon := canonicalID(r.ID, r.VersionParent, r.ParentGame, r.kind())
 		all[canon] = true
 		if slices.Contains(r.Platforms, platformPC) {
 			pc[canon] = true
@@ -233,18 +290,6 @@ func pickGame(rows []titleRow, q *titleQuery, normalize func(string) string) (id
 		id = k
 	}
 	return id, matched
-}
-
-func (r titleRow) canonicalID() int64 {
-	if r.VersionParent != nil && r.VersionParent.ID > 0 {
-		return canonicalID(r.ID, r.VersionParent)
-	}
-	// Expanded editions (e.g. "Final Cut" / "Royal") link to the base game via
-	// parent_game rather than version_parent; remakes and remasters stay distinct.
-	if r.ParentGame > 0 && r.kind() == gameTypeExpanded {
-		return r.ParentGame
-	}
-	return r.ID
 }
 
 func (r titleRow) kind() int64 {
@@ -296,17 +341,41 @@ func cleanTitle(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
+// withoutEdition returns the shortest leading part of a title that still has
+// its key: the title less the packaging editions normalize ignores, but with
+// the article, apostrophes and Roman numerals the key lacks.
+func withoutEdition(clean, key string, normalize func(string) string) string {
+	const separators = " :-–—,|([" // may stand between a title and its edition
+	for i, r := range clean {
+		if !strings.ContainsRune(separators, r) {
+			continue
+		}
+		if part := strings.TrimRight(clean[:i], separators); part != "" && normalize(part) == key {
+			return part
+		}
+	}
+	return clean
+}
+
 // titleSlugs are the IGDB slugs a title is likely to have: from the title as
-// written, with apostrophes dropped or read as a separator, and from its key.
-func titleSlugs(clean, key string) []string {
-	var out []string
-	for _, s := range []string{
+// written and without its edition, with apostrophes dropped or read as a
+// separator, and from its key.
+func titleSlugs(clean, base, key string) []string {
+	return distinct(
 		slugify(strings.ReplaceAll(clean, "'", "")),
 		slugify(clean),
+		slugify(strings.ReplaceAll(base, "'", "")),
+		slugify(base),
 		slugify(key),
-	} {
-		if s != "" && !slices.Contains(out, s) {
-			out = append(out, s)
+	)
+}
+
+// distinct drops empty and repeated values.
+func distinct(values ...string) []string {
+	var out []string
+	for _, v := range values {
+		if v != "" && !slices.Contains(out, v) {
+			out = append(out, v)
 		}
 	}
 	return out

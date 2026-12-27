@@ -37,6 +37,35 @@ func (q *Queries) SyncDeleteOrphanProducts(ctx context.Context) (int64, error) {
 	return result.RowsAffected()
 }
 
+const syncKeepOwned = `-- name: SyncKeepOwned :one
+UPDATE ownerships SET missing_since = NULL, last_seen_at = ?1
+WHERE account_id = ?2
+  AND product_id = (SELECT p.id FROM store_products p
+                    WHERE p.store = ?3 AND p.store_product_id = ?4)
+RETURNING product_id
+`
+
+type SyncKeepOwnedParams struct {
+	At             int64
+	AccountID      int64
+	Store          string
+	StoreProductID string
+}
+
+// A listed product without catalog data is still owned. Returns no row when the
+// account does not own it yet.
+func (q *Queries) SyncKeepOwned(ctx context.Context, arg SyncKeepOwnedParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, syncKeepOwned,
+		arg.At,
+		arg.AccountID,
+		arg.Store,
+		arg.StoreProductID,
+	)
+	var product_id int64
+	err := row.Scan(&product_id)
+	return product_id, err
+}
+
 const syncKnownGOGArtwork = `-- name: SyncKnownGOGArtwork :many
 SELECT p.store_product_id, p.cover_url, p.hero_url
 FROM ownerships o JOIN store_products p ON p.id = o.product_id

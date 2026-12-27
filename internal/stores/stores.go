@@ -113,6 +113,11 @@ type Artwork struct{ CoverURL, HeroURL string }
 // LibraryResult is a full snapshot of an account's owned products.
 type LibraryResult struct {
 	Items []OwnedItem
+	// UnresolvedIDs are product ids the account's library lists but whose
+	// catalog entry the store left out. They may be games or not, so they add
+	// nothing, but a product known to be owned stays owned. Entries recognized
+	// as DLC or other content are not reported.
+	UnresolvedIDs []string
 	// Credentials is non-nil when the connector refreshed or rotated them;
 	// the caller must persist it before using Items.
 	Credentials         []byte

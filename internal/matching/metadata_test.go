@@ -5,8 +5,10 @@ package matching
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -87,7 +89,7 @@ func TestMetadataPassBackfillsTimeToBeatAndPreservesItOnFailure(t *testing.T) {
 		t.Fatal("expected pass failure on time-to-beat HTTP error")
 	}
 	// The metadata is stored; only the times keep their value and are asked for again.
-	checkRequests("games,game_time_to_beats")
+	checkRequests("games,game_time_to_beats,game_time_to_beats") // a server error is retried once
 	meta := h.now.Unix()
 	check(1, 7200, 4, fresh, meta)
 	check(2, 0, 0, fresh, meta)
@@ -111,4 +113,29 @@ func TestMetadataPassBackfillsTimeToBeatAndPreservesItOnFailure(t *testing.T) {
 	checkRequests("game_time_to_beats")
 	check(1, 10800, 5, h.now.Unix(), meta)
 	check(2, 0, 0, meta, meta)
+}
+
+// Games that only wait for completion times must not push those without
+// metadata out of the batch: during a completion-time outage they never leave
+// the queue.
+func TestMetadataDueGamesComeFirst(t *testing.T) {
+	h := newHarness(t)
+	h.svc.igdb = &noTimes{fakeIGDB: h.fake}
+	t1 := h.now.Add(-time.Hour).Unix()
+	for i := range 100 {
+		h.insertGame("Fresh "+strconv.Itoa(i), int64(1000+i), t1, "fresh")
+	}
+	h.exec(`UPDATE games SET igdb_rating_count = 1`)
+	for i := range 5 {
+		id := int64(i + 1)
+		h.insertGame("Due "+strconv.Itoa(i), id, h.now.Unix(), "due") // no rating count yet
+		h.fake.games[id] = igdb.Game{ID: id, Name: "Due", Summary: "About it."}
+	}
+	n, err := h.svc.RefreshMetadata(t.Context())
+	if n != 5 || !errors.Is(err, errUpstream) {
+		t.Fatalf("RefreshMetadata = %d, %v; want 5 and the outage", n, err)
+	}
+	if len(h.fake.gameReqs) != 1 || len(h.fake.gameReqs[0]) != 5 {
+		t.Fatalf("metadata requests = %v, want one with the 5 due games", h.fake.gameReqs)
+	}
 }

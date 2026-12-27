@@ -72,7 +72,7 @@ func (c *Connector) FetchLibrary(ctx context.Context, acct stores.AccountRef, cr
 			appIDs = append(appIDs, g.AppID)
 		}
 	}
-	art, err := c.lookupArtwork(ctx, appIDs)
+	art, failed, err := c.lookupArtwork(ctx, appIDs)
 	if err != nil {
 		return stores.LibraryResult{}, err // only context cancellation
 	}
@@ -82,12 +82,18 @@ func (c *Connector) FetchLibrary(ctx context.Context, acct stores.AccountRef, cr
 		if g.AppID <= 0 {
 			continue
 		}
-		items = append(items, c.item(g, art))
+		a, ok := art[g.AppID]
+		if !ok && !failed[g.AppID] {
+			a = c.classicArtwork(g.AppID)
+		}
+		// After a failed lookup the URLs stay empty and the caller keeps the
+		// hashed ones it has: classic URLs do not exist for newer apps.
+		items = append(items, c.item(g, a))
 	}
 	return stores.LibraryResult{Items: items}, nil
 }
 
-func (c *Connector) item(g ownedGame, art map[int64]artwork) stores.OwnedItem {
+func (c *Connector) item(g ownedGame, a artwork) stores.OwnedItem {
 	id := strconv.FormatInt(g.AppID, 10)
 	title := strings.TrimSpace(g.Name)
 	if title == "" {
@@ -98,10 +104,6 @@ func (c *Connector) item(g ownedGame, art map[int64]artwork) stores.OwnedItem {
 	if g.RTimeLastPlayed > 0 {
 		t := time.Unix(g.RTimeLastPlayed, 0).UTC()
 		last = &t
-	}
-	a, ok := art[g.AppID]
-	if !ok {
-		a = c.classicArtwork(g.AppID)
 	}
 	return stores.OwnedItem{
 		ProductID:       id,

@@ -874,6 +874,12 @@
             "desc": "Optional key used to fetch high-quality horizontal game banners (920×430 / 460×215) before falling back to store artwork."
           }
         },
+        "giveaway": {
+          "sources": {
+            "label": "Free games sources",
+            "desc": "Where free-to-keep games come from, separated by commas: epic, amazon_luna, itad. Set on the server with GGL_GIVEAWAY_SOURCES."
+          }
+        },
         "itad": {
           "api_key": {
             "label": "IsThereAnyDeal API key",

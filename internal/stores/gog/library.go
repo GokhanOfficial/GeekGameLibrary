@@ -128,9 +128,14 @@ func (c *Connector) FetchLibrary(ctx context.Context, acct stores.AccountRef, bl
 	}
 
 	items := make([]stores.OwnedItem, 0, len(ids))
+	var unresolved []string
 	for _, id := range ids {
 		p, ok := products[id]
-		if !ok || p.GameType != gameType {
+		if !ok {
+			unresolved = append(unresolved, id)
+			continue
+		}
+		if p.GameType != gameType {
 			continue
 		}
 		item := buildItem(id, p)
@@ -143,7 +148,7 @@ func (c *Connector) FetchLibrary(ctx context.Context, acct stores.AccountRef, bl
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
-	return withCreds(stores.LibraryResult{Items: items})
+	return withCreds(stores.LibraryResult{Items: items, UnresolvedIDs: unresolved})
 }
 
 // listOwnedIDs returns the distinct GOG release ids of the account, in

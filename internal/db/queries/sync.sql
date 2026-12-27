@@ -35,6 +35,15 @@ SELECT product_id FROM ownerships WHERE account_id = ? AND missing_since IS NULL
 UPDATE ownerships SET missing_since = COALESCE(missing_since, ?)
 WHERE account_id = ? AND product_id = ?;
 
+-- A listed product without catalog data is still owned. Returns no row when the
+-- account does not own it yet.
+-- name: SyncKeepOwned :one
+UPDATE ownerships SET missing_since = NULL, last_seen_at = sqlc.arg(at)
+WHERE account_id = sqlc.arg(account_id)
+  AND product_id = (SELECT p.id FROM store_products p
+                    WHERE p.store = sqlc.arg(store) AND p.store_product_id = sqlc.arg(store_product_id))
+RETURNING product_id;
+
 -- name: SyncPurgeMissing :execrows
 DELETE FROM ownerships
 WHERE account_id = ? AND missing_since IS NOT NULL AND missing_since < ?;

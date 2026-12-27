@@ -84,6 +84,9 @@ func (s *Service) ReconcileDuplicates(ctx context.Context) (int, error) {
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("matching: commit: %w", err)
 	}
+	if removed > 0 {
+		s.bannerGeneration++ // absorbed games may have brought Steam AppIDs
+	}
 	return removed, nil
 }
 

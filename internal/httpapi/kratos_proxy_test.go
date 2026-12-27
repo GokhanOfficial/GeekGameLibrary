@@ -3,10 +3,16 @@
 package httpapi
 
 import (
+	"encoding/json"
+	"fmt"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/auth"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/config"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/kratos/kratostest"
 )
 
@@ -94,6 +100,78 @@ func TestKratosProxyLimitsSecondFactorGuesses(t *testing.T) {
 	// A password login of the same client is counted separately.
 	if st, body, _ := c.signIn("admin", testPassword); st != 200 {
 		t.Fatalf("password login = %d %v", st, body)
+	}
+}
+
+// loginProxy serves the proxy in front of a Kratos whose login endpoint is
+// login, and returns a function that submits a password and reports the status.
+func loginProxy(t *testing.T, login http.HandlerFunc) func(password, accept string) int {
+	t.Helper()
+	upstream := httptest.NewServer(login)
+	t.Cleanup(upstream.Close)
+	h := newKratosProxy(Deps{
+		Kratos:       config.KratosConfig{PublicURL: "/_auth", InternalURL: upstream.URL},
+		LoginLimiter: auth.NewLoginLimiter(auth.DefaultLimiterConfig),
+		ClientIP:     auth.NewClientIP(nil, false),
+		Log:          slog.New(slog.DiscardHandler),
+	}, "/_auth")
+	return func(password, accept string) int {
+		body := fmt.Sprintf(`{"method":"password","identifier":"admin","password":%q}`, password)
+		r := httptest.NewRequest("POST", "/_auth/self-service/login?flow=f", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Accept", accept)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+}
+
+// Kratos answers a browser's failed login with a redirect, which must not hide
+// the failure from the limiter.
+func TestKratosProxyLimitsLoginsThatAskForHTML(t *testing.T) {
+	for name, redirectAll := range map[string]bool{"redirects browsers": false, "redirects everyone": true} {
+		t.Run(name, func(t *testing.T) {
+			submit := loginProxy(t, func(w http.ResponseWriter, r *http.Request) {
+				if redirectAll || r.Header.Get("Accept") != "application/json" {
+					w.Header().Set("Location", "/login?flow=f")
+					w.WriteHeader(http.StatusSeeOther)
+					return
+				}
+				w.WriteHeader(http.StatusBadRequest)
+			})
+			for i := range 5 {
+				if st := submit("wrong", "text/html"); st == http.StatusTooManyRequests {
+					t.Fatalf("limited after %d failures", i)
+				}
+			}
+			// The failure after the free ones starts the lockout.
+			submit("wrong", "text/html")
+			if st := submit("wrong", "text/html"); st != http.StatusTooManyRequests {
+				t.Fatalf("status = %d, want 429 after the free failures", st)
+			}
+		})
+	}
+}
+
+func TestKratosProxyKeepsFailuresAfter422(t *testing.T) {
+	submit := loginProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Password string }
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if in.Password == "second-factor" {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+	})
+	for range 5 {
+		submit("wrong", "application/json")
+	}
+	if st := submit("second-factor", "application/json"); st != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422", st)
+	}
+	submit("wrong", "application/json")
+	if st := submit("wrong", "application/json"); st != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want 429: a 422 must not clear earlier failures", st)
 	}
 }
 

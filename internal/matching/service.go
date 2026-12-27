@@ -18,6 +18,7 @@ import (
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/igdb"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/imgproxy"
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/safe"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/stores"
 )
 
 // Defaults for Options.
@@ -169,22 +170,21 @@ func (s *Service) Pass(ctx context.Context) error {
 }
 
 func (s *Service) igdbPass(ctx context.Context) error {
-	n, err := s.Backfill(ctx)
+	n, lookupErr := s.Backfill(ctx)
 	if n > 0 {
 		s.log.InfoContext(ctx, "matching: looked up products at IGDB", "products", n)
 	}
-	if err != nil {
-		return err
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
-	if err := s.reconcileAndLog(ctx); err != nil {
-		return err
-	}
-	m, err := s.RefreshMetadata(ctx)
+	// Failing lookups must not keep the known games from their metadata.
+	reconcileErr := s.reconcileAndLog(ctx)
+	m, metadataErr := s.RefreshMetadata(ctx)
 	if m > 0 {
 		s.log.InfoContext(ctx, "matching: refreshed IGDB metadata", "games", m)
 	}
 	// Metadata brings titles that can join duplicates, also when it stopped early.
-	return errors.Join(err, s.reconcileAndLog(ctx))
+	return errors.Join(lookupErr, reconcileErr, metadataErr, s.reconcileAndLog(ctx))
 }
 
 // MatchUnmatched gives every unlocked product without a game one. With IGDB
@@ -242,49 +242,79 @@ func (s *Service) unmatchedBatch(ctx context.Context) (matched, listed int, err 
 	if err != nil {
 		return 0, 0, fmt.Errorf("matching: list unmatched: %w", err)
 	}
-	n, err := s.process(ctx, products, false)
+	if len(products) == 0 {
+		return 0, 0, nil
+	}
+	found, err := s.lookup(ctx, products, false)
+	if err != nil {
+		return 0, len(products), err
+	}
+	n, err := s.apply(ctx, products, found, false)
 	return n, len(products), err
 }
 
 // Backfill looks up products that were never checked at IGDB, then products
 // IGDB did not know a long time ago, in batches. A failed lookup stops it
-// (nothing is marked checked), so it resumes cleanly on the next call.
+// (nothing is marked checked), so it resumes cleanly on the next call. When only
+// title searches fail, those products stay unchecked for the next call, the
+// others are stored, and the error is returned at the end.
 func (s *Service) Backfill(ctx context.Context) (int, error) {
 	if !s.IGDBEnabled() {
 		return 0, nil
 	}
 	total := 0
+	var searchErr error
+	failed := map[int64]bool{} // still queued, but done for this call
 	for {
-		n, err := s.backfillBatch(ctx)
-		total += n
-		if err != nil {
-			return total, err
+		before := len(failed)
+		listed, failure, err := s.backfillBatch(ctx, failed)
+		if failure != nil {
+			searchErr = failure
 		}
-		if n == 0 {
-			return total, nil
+		total += listed - (len(failed) - before)
+		if err != nil || listed == 0 {
+			return total, errors.Join(searchErr, err)
 		}
 	}
 }
 
-func (s *Service) backfillBatch(ctx context.Context) (int, error) {
-	products, err := s.q.MatchListIGDBPending(ctx, int64(s.batch))
+// backfillBatch looks up the next products that are not in failed and returns
+// how many there were. Products whose title search failed are added to failed,
+// and searchErr says why.
+func (s *Service) backfillBatch(ctx context.Context, failed map[int64]bool) (listed int, searchErr, err error) {
+	next := func(products []sqlc.StoreProduct) []sqlc.StoreProduct {
+		products = slices.DeleteFunc(products, func(p sqlc.StoreProduct) bool { return failed[p.ID] })
+		return products[:min(len(products), s.batch)]
+	}
+	limit := int64(s.batch + len(failed))
+	products, err := s.q.MatchListIGDBPending(ctx, limit)
 	if err != nil {
-		return 0, fmt.Errorf("matching: list pending: %w", err)
+		return 0, nil, fmt.Errorf("matching: list pending: %w", err)
+	}
+	if products = next(products); len(products) == 0 {
+		cutoff := s.now().Add(-RecheckAfter).Unix()
+		products, err = s.q.MatchListIGDBStale(ctx, sqlc.MatchListIGDBStaleParams{IgdbCheckedAt: sql.NullInt64{Int64: cutoff, Valid: true}, Limit: limit})
+		if err != nil {
+			return 0, nil, fmt.Errorf("matching: list stale: %w", err)
+		}
+		products = next(products)
 	}
 	if len(products) == 0 {
-		cutoff := s.now().Add(-RecheckAfter).Unix()
-		products, err = s.q.MatchListIGDBStale(ctx, sqlc.MatchListIGDBStaleParams{IgdbCheckedAt: sql.NullInt64{Int64: cutoff, Valid: true}, Limit: int64(s.batch)})
-		if err != nil {
-			return 0, fmt.Errorf("matching: list stale: %w", err)
+		return 0, nil, nil
+	}
+	found, err := s.lookup(ctx, products, true)
+	if err != nil {
+		return 0, nil, err
+	}
+	if _, err := s.apply(ctx, products, found, true); err != nil {
+		return 0, nil, err
+	}
+	for _, p := range products {
+		if found.searchFailed(p) {
+			failed[p.ID], searchErr = true, found.unsearched
 		}
 	}
-	if len(products) == 0 {
-		return 0, nil
-	}
-	if _, err := s.process(ctx, products, true); err != nil {
-		return 0, err
-	}
-	return len(products), nil
+	return len(products), searchErr, nil
 }
 
 // PendingLookups counts unlocked products IGDB has not looked at yet.
@@ -292,21 +322,12 @@ func (s *Service) PendingLookups(ctx context.Context) (int64, error) {
 	return s.q.MatchCountIGDBPending(ctx)
 }
 
-// process matches a batch of products. With IGDB configured it first asks
-// IGDB for all of them at once (see lookup; outside the lock and any
-// transaction, so a slow background search never holds up a sync), then
-// applies the results in one transaction. strict makes a failed lookup an
-// error and leaves the products untouched; otherwise the batch continues with
-// title matching. It returns how many products got (or kept) a game.
-func (s *Service) process(ctx context.Context, products []sqlc.StoreProduct, strict bool) (int, error) {
-	if len(products) == 0 {
-		return 0, nil
-	}
-	found, err := s.lookup(ctx, products, strict)
-	if err != nil {
-		return 0, err
-	}
-
+// apply matches a batch of products in one transaction, using what IGDB
+// answered for them. The lookup runs before it, outside the lock and any
+// transaction, so a slow background search never holds up a sync. searched
+// tells that the lookup included the search fallback, so its misses count as
+// checked. It returns how many products got (or kept) a game.
+func (s *Service) apply(ctx context.Context, products []sqlc.StoreProduct, found lookups, searched bool) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
@@ -336,7 +357,7 @@ func (s *Service) process(ctx context.Context, products []sqlc.StoreProduct, str
 		it := item{product: p.ID, igdbID: found.resolve(p)}
 		// A sync lookup skips the search fallback, so its misses stay
 		// unchecked for the background job.
-		if it.igdbID > 0 || strict {
+		if it.igdbID > 0 || searched && !found.searchFailed(p) {
 			if _, err := q.MatchMarkProductChecked(ctx, sqlc.MatchMarkProductCheckedParams{
 				IgdbID:    sql.NullInt64{Int64: it.igdbID, Valid: it.igdbID > 0},
 				CheckedAt: sql.NullInt64{Int64: now.Unix(), Valid: true}, ID: p.ID,
@@ -357,6 +378,10 @@ func (s *Service) process(ctx context.Context, products []sqlc.StoreProduct, str
 		p, err := q.MatchGetProduct(ctx, it.product)
 		if err != nil {
 			return 0, fmt.Errorf("matching: load product: %w", err)
+		}
+		if p.Store == string(stores.Steam) {
+			// A banner lookup under way does not know this AppID.
+			s.bannerGeneration++
 		}
 		switch {
 		case it.igdbID > 0:
@@ -384,6 +409,14 @@ func (s *Service) process(ctx context.Context, products []sqlc.StoreProduct, str
 type lookups struct {
 	refs   map[igdb.ExternalRef]int64
 	titles map[string]int64
+	// unsearched reports the titles whose search failed; nil when none did.
+	unsearched *igdb.SearchError
+}
+
+// searchFailed reports whether p is unresolved only because its title search
+// failed.
+func (l lookups) searchFailed(p sqlc.StoreProduct) bool {
+	return l.unsearched != nil && l.resolve(p) == 0 && slices.Contains(l.unsearched.Titles, p.Title)
 }
 
 // resolve returns the IGDB game of a product: its external ids first, tried in
@@ -397,7 +430,8 @@ func (l lookups) resolve(p sqlc.StoreProduct) int64 {
 
 // lookup asks IGDB about a batch: external ids first (highest confidence),
 // then slugs and names for the products those did not resolve. strict also
-// allows the search fallback and returns lookup errors.
+// allows the search fallback and returns lookup errors; failed searches are
+// part of the result.
 func (s *Service) lookup(ctx context.Context, products []sqlc.StoreProduct, strict bool) (lookups, error) {
 	var out lookups
 	if !s.IGDBEnabled() {
@@ -431,7 +465,7 @@ func (s *Service) lookup(ctx context.Context, products []sqlc.StoreProduct, stri
 	}
 	if len(titles) > 0 {
 		res, err := s.igdb.LookupByTitles(ctx, titles, Normalize, strict)
-		if err != nil {
+		if err != nil && !errors.As(err, &out.unsearched) {
 			return fail(err)
 		}
 		out.titles = res
@@ -586,6 +620,11 @@ func absorbTwins(ctx context.Context, q *sqlc.Queries, target int64, igdbID sql.
 // absorbGame moves the unlocked products of source into target, fills artwork
 // target lacks and deletes source once it is empty.
 func absorbGame(ctx context.Context, q *sqlc.Queries, source, target int64, cover, hero sql.NullString, now time.Time) error {
+	if err := q.MatchClearAbsorbingGameBannerCheck(ctx, sqlc.MatchClearAbsorbingGameBannerCheckParams{
+		TargetID: target, SourceID: sql.NullInt64{Int64: source, Valid: true},
+	}); err != nil {
+		return fmt.Errorf("matching: requeue banner: %w", err)
+	}
 	if err := q.MatchMoveUnlockedProducts(ctx, sqlc.MatchMoveUnlockedProductsParams{
 		TargetID:  sql.NullInt64{Int64: target, Valid: true},
 		MatchedAt: sql.NullInt64{Int64: now.Unix(), Valid: true},
@@ -599,7 +638,20 @@ func absorbGame(ctx context.Context, q *sqlc.Queries, source, target int64, cove
 	return dropIfEmpty(ctx, q, source, target)
 }
 
-// fillArtwork backfills artwork a game lacks, never replacing any (D28).
+// requeueBanner makes the background job look up the banner of gameID again when
+// p, which joins it, brings a Steam AppID.
+func requeueBanner(ctx context.Context, q *sqlc.Queries, p sqlc.StoreProduct, gameID int64) error {
+	if p.Store != string(stores.Steam) {
+		return nil
+	}
+	if err := q.MatchClearGameBannerCheck(ctx, gameID); err != nil {
+		return fmt.Errorf("matching: requeue banner: %w", err)
+	}
+	return nil
+}
+
+// fillArtwork backfills artwork a game lacks. It replaces only an IGDB hero,
+// which store artwork outranks (D28).
 func fillArtwork(ctx context.Context, q *sqlc.Queries, gameID int64, cover, hero sql.NullString) error {
 	cover, hero = nullable(cover), nullable(hero)
 	if !cover.Valid && !hero.Valid {
@@ -632,6 +684,11 @@ func markProduct(ctx context.Context, q *sqlc.Queries, p sqlc.StoreProduct, game
 func moveProduct(ctx context.Context, q *sqlc.Queries, p sqlc.StoreProduct, gameID int64, now time.Time) error {
 	if err := markProduct(ctx, q, p, gameID, now); err != nil {
 		return err
+	}
+	if p.GameID.Int64 != gameID {
+		if err := requeueBanner(ctx, q, p, gameID); err != nil {
+			return err
+		}
 	}
 	if err := fillArtwork(ctx, q, gameID, p.CoverUrl, p.HeroUrl); err != nil {
 		return err

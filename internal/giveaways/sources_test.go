@@ -166,6 +166,24 @@ func TestEpicHolidayMysteryAndSlugs(t *testing.T) {
 	}
 }
 
+func TestEpicClaimURLTrimsHomeSuffix(t *testing.T) {
+	const want = "https://store.epicgames.com/en-US/p/example-game"
+	for name, o := range map[string]epicOffer{
+		"product slug": {ProductSlug: "example-game/home", URLSlug: "mystery-game-3"},
+		"whitespace":   {ProductSlug: " example-game/home ", URLSlug: "mystery-game-3"},
+		"plain":        {ProductSlug: "example-game", URLSlug: "mystery-game-3"},
+	} {
+		if got := o.claimURL(); got != want {
+			t.Errorf("%s: claimURL() = %q, want %q", name, got, want)
+		}
+	}
+	for _, slug := range []string{"mystery-game-3/home", "example/other", "/home"} {
+		if got := (epicOffer{ProductSlug: slug}).claimURL(); got != "" {
+			t.Errorf("claimURL(%q) = %q, want none", slug, got)
+		}
+	}
+}
+
 func TestEpicDropsSharedMysteryPlaceholderItemID(t *testing.T) {
 	now := time.Date(2026, 12, 18, 17, 0, 0, 0, time.UTC)
 	activePromo := fmt.Sprintf(

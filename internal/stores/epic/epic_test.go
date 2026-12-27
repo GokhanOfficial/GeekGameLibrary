@@ -390,7 +390,9 @@ func TestCompleteLinkExchangeFailure(t *testing.T) {
 		want   error
 	}{
 		{"unknown code", http.StatusBadRequest, "", stores.ErrInvalidInput},
-		{"unauthorized", http.StatusUnauthorized, `{}`, stores.ErrInvalidInput},
+		{"expired code", http.StatusForbidden, `{"errorCode":"errors.com.epicgames.account.oauth.invalid_code"}`, stores.ErrInvalidInput},
+		{"unexplained", http.StatusUnauthorized, `{}`, stores.ErrUpstream},
+		{"blocked page", http.StatusForbidden, `<html>secret-detail-should-not-leak</html>`, stores.ErrUpstream},
 		{"corrective action", http.StatusBadRequest, `{"errorCode":"errors.com.epicgames.oauth.corrective_action_required","continuationUrl":"https://example.com/secret-detail-should-not-leak","error":"invalid_grant"}`, stores.ErrInvalidInput},
 		{"rotated client", http.StatusUnauthorized, `{"errorCode":"errors.com.epicgames.account.invalid_client_credentials","error":"invalid_client"}`, stores.ErrUpstream},
 		{"server error", http.StatusInternalServerError, `oops`, stores.ErrUpstream},
@@ -458,6 +460,10 @@ func TestFetchLibraryValidToken(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("items = %v, want %v", got, want)
+	}
+	// Only the entry without a catalog item; not the DLC, mod and asset pack.
+	if want := []string{"nsbeta:b0000000000000000000000000000009"}; !slices.Equal(res.UnresolvedIDs, want) {
+		t.Fatalf("unresolved = %v, want %v", res.UnresolvedIDs, want)
 	}
 
 	alpha := res.Items[0]
@@ -633,6 +639,35 @@ func TestFetchLibraryRefreshInvalidGrant(t *testing.T) {
 		t.Fatalf("res = %+v", res)
 	}
 	assertNoLeak(t, err, f)
+}
+
+// Only Epic saying that the token is bad disconnects the account; a firewall
+// page or another refusal is Epic's problem.
+func TestFetchLibraryRefreshErrorClasses(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   error
+	}{
+		{"html 403", http.StatusForbidden, `<html>invalid_grant</html>`, stores.ErrUpstream},
+		{"html 400", http.StatusBadRequest, `<html></html>`, stores.ErrUpstream},
+		{"other code", http.StatusBadRequest, `{"errorCode":"errors.com.epicgames.common.unsupported_grant_type","error":"unsupported_grant_type"}`, stores.ErrUpstream},
+		{"invalid client", http.StatusBadRequest, `{"error":"invalid_client"}`, stores.ErrUpstream},
+		{"invalid grant", http.StatusUnauthorized, `{"error":"invalid_grant"}`, stores.ErrNeedsReauth},
+		{"refresh token code", http.StatusBadRequest, `{"errorCode":"errors.com.epicgames.account.auth_token.invalid_refresh_token"}`, stores.ErrNeedsReauth},
+		{"token code", http.StatusForbidden, `{"errorCode":"errors.com.epicgames.common.oauth.invalid_token"}`, stores.ErrNeedsReauth},
+		{"inactive token", http.StatusBadRequest, `{"errorCode":"errors.com.epicgames.account.token_not_active"}`, stores.ErrNeedsReauth},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake(t)
+			f.refreshStatus, f.refreshBody = tc.status, tc.body
+			_, err := f.connector().FetchLibrary(context.Background(), acct, credsBlob(t, "", "fake-refresh-0", time.Time{}))
+			if !errors.Is(err, tc.want) || errors.Is(err, stores.ErrNeedsReauth) != errors.Is(tc.want, stores.ErrNeedsReauth) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+		})
+	}
 }
 
 func TestFetchLibraryRefreshClientRejectedIsNotReauth(t *testing.T) {
