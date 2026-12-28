@@ -112,14 +112,21 @@ func (c *Connector) token(ctx context.Context, op string, extra url.Values) (tok
 		return tokenResponse{}, stores.RequestError(ctx, op)
 	}
 
-	switch {
-	case resp.StatusCode == http.StatusTooManyRequests:
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusTooManyRequests:
 		return tokenResponse{}, fmt.Errorf("%s: %w", op, stores.ErrRateLimited)
-	case resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized:
-		// invalid_grant (bad code, revoked or rotated refresh token) and
-		// invalid_client both land here.
-		return tokenResponse{}, errBadGrant
-	case resp.StatusCode != http.StatusOK:
+	case http.StatusBadRequest, http.StatusUnauthorized:
+		// invalid_grant: bad code, revoked or rotated refresh token. Anything
+		// else (invalid_client, a firewall page) is not the user's fault.
+		var e struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(body, &e) == nil && e.Error == "invalid_grant" {
+			return tokenResponse{}, errBadGrant
+		}
+		fallthrough
+	default:
 		return tokenResponse{}, stores.UpstreamError(op, resp.StatusCode)
 	}
 

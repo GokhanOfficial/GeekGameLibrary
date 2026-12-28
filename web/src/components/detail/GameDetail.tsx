@@ -1,5 +1,5 @@
 import { ExternalLink, Play, X } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useGameDetail, useSetHidden } from '@/api/queries'
 import type { GameCard, GameDetail as GameDetailData, Member, OwnerEntry, Store, User } from '@/api/types'
@@ -8,6 +8,7 @@ import { GameArt } from '@/components/game/GameArt'
 import { Avatar } from '@/components/member/Avatar'
 import { StoreGlyph } from '@/components/store/StoreGlyph'
 import { Button } from '@/components/ui/button'
+import { useToast } from '@/components/ui/toast'
 import { MOBILE_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { formatPlaytime } from '@/lib/format'
 import { cssVars, gameColor } from '@/lib/members'
@@ -35,6 +36,12 @@ export function GameDetail({ panelId, gameId, card, scope, me, members, still, a
   const detail = query.data
   const [stillOnMount] = useState(still)
   const hide = useSetHidden(gameId, scope)
+  const toast = useToast()
+  // The grid reuses this panel for the next game, which a late answer must not close.
+  const shown = useRef(gameId)
+  useEffect(() => {
+    shown.current = gameId
+  }, [gameId])
   // The art is a banner above the text on narrow screens and a tall column beside it otherwise.
   const stacked = useMediaQuery(MOBILE_QUERY)
 
@@ -45,6 +52,18 @@ export function GameDetail({ panelId, gameId, card, scope, me, members, still, a
   const coverUrl = detail?.coverUrl ?? card?.coverUrl ?? null
   const mine = detail?.mine ?? card?.mine ?? false
   const summary = detail?.summary ?? card?.summary ?? null
+
+  const setHidden = (next: boolean) => {
+    // Once hidden, a game nobody else shows is gone from the group, and so are its details.
+    const leaves = next && scope !== 'me' && detail?.owners.every((o) => o.userId === me.id)
+    hide.mutate(next, {
+      onSuccess: () => {
+        if (!leaves) return
+        toast(t('detail.hiddenFromGroup'))
+        if (shown.current === gameId) onClose()
+      },
+    })
+  }
 
   const classes = ['panel', stillOnMount ? 'still' : '', arrowX === null ? 'no-arrow' : '']
     .filter(Boolean)
@@ -109,7 +128,7 @@ export function GameDetail({ panelId, gameId, card, scope, me, members, still, a
                 role="switch"
                 checked={detail?.hiddenByMe ?? false}
                 disabled={!mine || !detail || hide.isPending}
-                onChange={(e) => hide.mutate(e.target.checked)}
+                onChange={(e) => setHidden(e.target.checked)}
               />
             </label>
           </>

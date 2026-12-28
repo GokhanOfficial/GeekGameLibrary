@@ -22,13 +22,17 @@ const (
 	maxResponseBytes = 4 << 20
 	defaultInterval  = 325 * time.Millisecond
 	requestTimeout   = 20 * time.Second
+	// maxRetryAfter bounds how long one answer can stop all requests.
+	maxRetryAfter = time.Minute
 )
 
 var (
 	errUnavailable = errors.New("itad: API key is not configured")
 	errUpstream    = errors.New("itad: upstream request failed")
-	errRateLimited = errors.New("itad: upstream rate limit")
 	errPageCap     = errors.New("itad: giveaway page cap reached")
+
+	// ErrRateLimited means ITAD still refused a request after one retry.
+	ErrRateLimited = errors.New("itad: upstream rate limit")
 )
 
 type Options struct {
@@ -166,14 +170,14 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte, 
 
 		c.next = time.Now().Add(c.interval)
 		retry, err := c.do(ctx, method, path, body, out)
-		if !errors.Is(err, errRateLimited) {
+		if !errors.Is(err, ErrRateLimited) {
 			return err
 		}
 		if until := time.Now().Add(retry); until.After(c.next) {
 			c.next = until
 		}
 	}
-	return errRateLimited
+	return ErrRateLimited
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body []byte, out any) (time.Duration, error) {
@@ -206,7 +210,7 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, out a
 		}
 		return 0, nil
 	case http.StatusTooManyRequests:
-		return retryAfter(resp.Header.Get("Retry-After"), time.Now()), errRateLimited
+		return retryAfter(resp.Header.Get("Retry-After"), time.Now()), ErrRateLimited
 	default:
 		return 0, fmt.Errorf("%w: status %d", errUpstream, resp.StatusCode)
 	}
@@ -215,11 +219,10 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, out a
 func retryAfter(raw string, now time.Time) time.Duration {
 	raw = strings.TrimSpace(raw)
 	if seconds, err := strconv.ParseUint(raw, 10, 64); err == nil {
-		const maxSeconds = uint64((1<<63 - 1) / time.Second)
-		return time.Duration(min(seconds, maxSeconds)) * time.Second
+		return time.Duration(min(seconds, uint64(maxRetryAfter/time.Second))) * time.Second
 	}
 	if t, err := http.ParseTime(raw); err == nil {
-		return max(t.Sub(now), 0)
+		return min(max(t.Sub(now), 0), maxRetryAfter)
 	}
 	return 5 * time.Second
 }

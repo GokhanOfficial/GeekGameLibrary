@@ -22,6 +22,8 @@ const (
 
 	catalogTimeout = 20 * time.Second
 	maxCatalogBody = 4 << 20
+	// maxRetryAfter bounds how long one answer can silence a source.
+	maxRetryAfter = 15 * time.Minute
 )
 
 // Source supplies one complete snapshot of normalized giveaways.
@@ -105,11 +107,10 @@ func (c *catalogClient) requestWith(client *http.Client, req *http.Request) ([]b
 func retryTime(raw string, now time.Time) time.Time {
 	raw = strings.TrimSpace(raw)
 	if seconds, err := strconv.ParseUint(raw, 10, 64); err == nil {
-		const maxSeconds = uint64((1<<63 - 1) / time.Second)
-		return now.Add(time.Duration(min(seconds, maxSeconds)) * time.Second)
+		return now.Add(time.Duration(min(seconds, uint64(maxRetryAfter/time.Second))) * time.Second)
 	}
 	if at, err := http.ParseTime(raw); err == nil {
-		return at
+		return now.Add(min(at.Sub(now), maxRetryAfter))
 	}
 	return now.Add(5 * time.Second)
 }

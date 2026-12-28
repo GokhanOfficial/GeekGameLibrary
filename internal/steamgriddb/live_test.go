@@ -33,13 +33,13 @@ func TestLiveBanners(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"292030", "400"} {
-		u := got[id]
+		u := got.Found[id]
 		if !strings.HasPrefix(u, "https://cdn2.steamgriddb.com/grid/") {
 			t.Errorf("steam %s: unexpected banner url %q", id, u)
 		}
 	}
 
-	hades, err := c.BannerByTitle(ctx, "Hades")
+	hades, err := c.BannerByTitle(ctx, "Hades", strings.ToLower)
 	if err != nil {
 		t.Fatal(err)
 	}

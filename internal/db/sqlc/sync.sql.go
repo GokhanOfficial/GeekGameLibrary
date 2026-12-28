@@ -37,6 +37,67 @@ func (q *Queries) SyncDeleteOrphanProducts(ctx context.Context) (int64, error) {
 	return result.RowsAffected()
 }
 
+const syncFillGameArtwork = `-- name: SyncFillGameArtwork :exec
+UPDATE games
+SET cover_url = COALESCE(NULLIF(cover_url, ''),
+        (SELECT p.cover_url FROM store_products p
+         WHERE p.game_id = games.id AND p.cover_url IS NOT NULL AND p.cover_url != ''
+         ORDER BY CASE p.store WHEN 'steam' THEN 0 WHEN 'epic' THEN 1 WHEN 'gog' THEN 2 ELSE 3 END, p.id
+         LIMIT 1)),
+    hero_url = COALESCE(CASE WHEN hero_source != 'igdb' THEN NULLIF(hero_url, '') END,
+        (SELECT p.hero_url FROM store_products p
+         WHERE p.game_id = games.id AND p.hero_url IS NOT NULL AND p.hero_url != ''
+         ORDER BY CASE p.store WHEN 'steam' THEN 0 WHEN 'epic' THEN 1 WHEN 'gog' THEN 2 ELSE 3 END, p.id
+         LIMIT 1),
+        hero_url),
+    hero_source = CASE
+        WHEN (hero_url IS NULL OR hero_url = '' OR hero_source = 'igdb')
+             AND EXISTS (SELECT 1 FROM store_products p WHERE p.game_id = games.id AND p.hero_url IS NOT NULL AND p.hero_url != '')
+        THEN 'store'
+        ELSE hero_source
+    END
+WHERE (cover_url IS NULL OR cover_url = '' OR hero_url IS NULL OR hero_url = '' OR hero_source = 'igdb')
+  AND games.id IN (SELECT p.game_id FROM ownerships o JOIN store_products p ON p.id = o.product_id
+             WHERE o.account_id = ?1 AND o.missing_since IS NULL)
+`
+
+// Artwork a sync brought for the account's products reaches games that were
+// created without it. Like MatchFillGameArtwork, a store hero only replaces a
+// missing one or the IGDB fallback (D28).
+func (q *Queries) SyncFillGameArtwork(ctx context.Context, accountID int64) error {
+	_, err := q.db.ExecContext(ctx, syncFillGameArtwork, accountID)
+	return err
+}
+
+const syncKeepOwned = `-- name: SyncKeepOwned :one
+UPDATE ownerships SET missing_since = NULL, last_seen_at = ?1
+WHERE account_id = ?2
+  AND product_id = (SELECT p.id FROM store_products p
+                    WHERE p.store = ?3 AND p.store_product_id = ?4)
+RETURNING product_id
+`
+
+type SyncKeepOwnedParams struct {
+	At             int64
+	AccountID      int64
+	Store          string
+	StoreProductID string
+}
+
+// A listed product without catalog data is still owned. Returns no row when the
+// account does not own it yet.
+func (q *Queries) SyncKeepOwned(ctx context.Context, arg SyncKeepOwnedParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, syncKeepOwned,
+		arg.At,
+		arg.AccountID,
+		arg.Store,
+		arg.StoreProductID,
+	)
+	var product_id int64
+	err := row.Scan(&product_id)
+	return product_id, err
+}
+
 const syncKnownGOGArtwork = `-- name: SyncKnownGOGArtwork :many
 SELECT p.store_product_id, p.cover_url, p.hero_url
 FROM ownerships o JOIN store_products p ON p.id = o.product_id

@@ -481,6 +481,15 @@ func TestTransferOwnership(t *testing.T) {
 	wantCode(t, e.svc.TransferOwnership(ctx, eve, gid, eve), "not_found")
 	wantCode(t, e.svc.TransferOwnership(ctx, alice, gid, eve), "member_not_found") // must be an existing member
 	wantCode(t, e.svc.TransferOwnership(ctx, alice, gid, alice), "already_owner")
+	disable := func(at sql.NullInt64) {
+		t.Helper()
+		if err := e.q.SetUserDisabledAt(ctx, sqlc.SetUserDisabledAtParams{DisabledAt: at, ID: bob}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	disable(sql.NullInt64{Int64: 99, Valid: true})
+	wantCode(t, e.svc.TransferOwnership(ctx, alice, gid, bob), "member_disabled")
+	disable(sql.NullInt64{})
 	if err := e.svc.TransferOwnership(ctx, alice, gid, bob); err != nil {
 		t.Fatal(err)
 	}

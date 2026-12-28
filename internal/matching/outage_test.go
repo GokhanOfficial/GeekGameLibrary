@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/igdb"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/steamgriddb"
 )
 
 var errUpstream = errors.New("status 500")
@@ -24,20 +25,20 @@ type flakySGDB struct {
 	requested []string
 }
 
-func (f *flakySGDB) BannersBySteamIDs(ctx context.Context, ids []string) (map[string]string, error) {
+func (f *flakySGDB) BannersBySteamIDs(ctx context.Context, ids []string) (steamgriddb.SteamBannerResult, error) {
 	if f.down || f.badSteam {
 		f.steamCalls++
-		return nil, errUpstream
+		return steamgriddb.SteamBannerResult{}, errUpstream
 	}
 	return f.fakeSGDB.BannersBySteamIDs(ctx, ids)
 }
 
-func (f *flakySGDB) BannerByTitle(ctx context.Context, title string) (string, error) {
+func (f *flakySGDB) BannerByTitle(ctx context.Context, title string, normalize func(string) string) (string, error) {
 	f.requested = append(f.requested, title)
 	if f.down || slices.Contains(f.bad, title) {
 		return "", errUpstream
 	}
-	return f.fakeSGDB.BannerByTitle(ctx, title)
+	return f.fakeSGDB.BannerByTitle(ctx, title, normalize)
 }
 
 func bannerHarness(t *testing.T, games int) (*harness, *flakySGDB) {

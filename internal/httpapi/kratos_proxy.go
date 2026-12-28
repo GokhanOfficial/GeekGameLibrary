@@ -62,6 +62,9 @@ func newKratosProxy(d Deps, prefix string) http.Handler {
 			pr.Out.Header.Set("X-Forwarded-Host", pr.In.Host)
 			pr.Out.Header.Set("X-Forwarded-Proto", scheme)
 			pr.Out.Header.Set("X-Forwarded-For", p.clientIP.Resolve(pr.In))
+			// Kratos redirects browsers instead of answering with a status,
+			// which would hide failed logins from the limiter.
+			pr.Out.Header.Set("Accept", "application/json")
 			keepKratosCookies(pr.Out)
 		},
 		ModifyResponse: func(resp *http.Response) error {
@@ -127,7 +130,12 @@ func (p *kratosProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		r.ContentLength = int64(len(body))
 		if path == "/self-service/login" {
-			att, retry, ok := p.limiter.Begin(p.clientIP.Resolve(r), loginLimitName(body))
+			name, ok := loginLimitName(body)
+			if !ok {
+				WriteError(w, http.StatusBadRequest, "invalid_json", "The request body is not a valid sign-in request.")
+				return
+			}
+			att, retry, ok := p.limiter.Begin(p.clientIP.Resolve(r), name)
 			if !ok {
 				failRequest(p.log, w, r, &auth.RateLimitedError{RetryAfter: retry})
 				return
@@ -160,31 +168,74 @@ func readJSONBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 }
 
 // loginLimitName picks the limiter bucket of a login submission: the
-// identifier for passwords, one shared bucket per client for everything else
-// (second-factor codes above all). '#' cannot occur in a username.
-func loginLimitName(body []byte) string {
-	var in struct {
-		Method     string `json:"method"`
-		Identifier string `json:"identifier"`
+// identifier for passwords (password_identifier is Kratos's older name for it),
+// one shared bucket per client for everything else (second-factor codes above
+// all). '#' cannot occur in a username.
+//
+// Kratos ignores the case of keys and lets the last copy win, so another
+// spelling, a repeated key or both names at once could name a user the limiter
+// does not see. Such a body, like one that is not a single JSON object, is
+// refused (false).
+func loginLimitName(body []byte) (string, bool) {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return "", false
 	}
-	_ = json.Unmarshal(body, &in)
-	if in.Method == "password" && in.Identifier != "" {
-		return in.Identifier
+	in := map[string]any{}
+	for dec.More() {
+		t, err := dec.Token()
+		if err != nil {
+			return "", false
+		}
+		key, _ := t.(string)
+		var value any
+		if err := dec.Decode(&value); err != nil {
+			return "", false
+		}
+		for _, name := range []string{"method", "identifier", "password_identifier"} {
+			if !strings.EqualFold(key, name) {
+				continue
+			}
+			if _, seen := in[name]; seen || key != name {
+				return "", false
+			}
+			in[name] = value
+		}
 	}
-	return "#other"
+	if _, err := dec.Token(); err != nil { // the closing brace
+		return "", false
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return "", false
+	}
+	_, current := in["identifier"]
+	_, older := in["password_identifier"]
+	if current && older {
+		return "", false
+	}
+	if in["method"] == "password" {
+		for _, name := range []string{"identifier", "password_identifier"} {
+			if id, _ := in[name].(string); id != "" {
+				return id, true
+			}
+		}
+	}
+	return "#other", true
 }
 
-// settleAttempt records the outcome of a login submission. 422 is a correct
-// first factor that still needs a second one.
+// settleAttempt records the outcome of a login submission. A 422 asks for
+// another step and proves nothing about the password, so it keeps the earlier
+// failures. A redirect is never an answer to a JSON client; it counts as a
+// failure.
 func settleAttempt(ctx context.Context, status int) {
 	att, ok := ctx.Value(attemptKey{}).(*auth.Attempt)
 	if !ok {
 		return
 	}
-	switch status {
-	case http.StatusOK, http.StatusUnprocessableEntity:
+	switch {
+	case status == http.StatusOK:
 		att.Succeed()
-	case http.StatusBadRequest, http.StatusUnauthorized:
+	case status == http.StatusBadRequest, status == http.StatusUnauthorized, status >= 300 && status < 400:
 		att.Fail()
 	default:
 		att.Release()

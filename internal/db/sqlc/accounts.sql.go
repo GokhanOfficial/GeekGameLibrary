@@ -271,7 +271,9 @@ func (q *Queries) AcctRelink(ctx context.Context, arg AcctRelinkParams) error {
 }
 
 const acctScheduleNow = `-- name: AcctScheduleNow :exec
-UPDATE store_accounts SET next_sync_at = ? WHERE id = ?
+UPDATE store_accounts
+SET status = 'ok', status_code = NULL, last_error = NULL, next_sync_at = ?
+WHERE id = ?
 `
 
 type AcctScheduleNowParams struct {
@@ -279,7 +281,8 @@ type AcctScheduleNowParams struct {
 	ID         int64
 }
 
-// Makes an account due immediately (new link, new API key).
+// Makes an account due immediately after its credentials changed. Clears any
+// failure state like AcctRelink: the scheduler skips needs_reauth accounts.
 func (q *Queries) AcctScheduleNow(ctx context.Context, arg AcctScheduleNowParams) error {
 	_, err := q.db.ExecContext(ctx, acctScheduleNow, arg.NextSyncAt, arg.ID)
 	return err
@@ -353,6 +356,39 @@ func (q *Queries) CredInsert(ctx context.Context, arg CredInsertParams) error {
 		arg.UpdatedAt,
 	)
 	return err
+}
+
+const credRotate = `-- name: CredRotate :execrows
+UPDATE store_credentials
+SET ciphertext = ?1, key_version = ?2,
+    expires_at = ?3, updated_at = ?4
+WHERE account_id = ?5 AND ciphertext = ?6
+`
+
+type CredRotateParams struct {
+	Ciphertext []byte
+	KeyVersion int64
+	ExpiresAt  sql.NullInt64
+	UpdatedAt  int64
+	AccountID  int64
+	Previous   []byte
+}
+
+// Stores credentials a store rotated during a sync. No row changes when they
+// were replaced since the sync read them (a re-link): the new ones win.
+func (q *Queries) CredRotate(ctx context.Context, arg CredRotateParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, credRotate,
+		arg.Ciphertext,
+		arg.KeyVersion,
+		arg.ExpiresAt,
+		arg.UpdatedAt,
+		arg.AccountID,
+		arg.Previous,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const credUpdate = `-- name: CredUpdate :execrows

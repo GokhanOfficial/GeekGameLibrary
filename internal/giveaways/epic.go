@@ -199,6 +199,7 @@ func (o epicOffer) claimURL() string {
 	}
 	slugs = append(slugs, o.ProductSlug, o.URLSlug)
 	for _, slug := range slugs {
+		slug = strings.TrimSuffix(strings.TrimSpace(slug), "/home") // older product pages
 		if epicSlug.MatchString(slug) && !isEpicMysterySlug(slug) {
 			return "https://store.epicgames.com/en-US/p/" + slug
 		}

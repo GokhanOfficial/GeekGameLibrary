@@ -20,7 +20,7 @@ func (p panicOnArtwork) RoundTrip(r *http.Request) (*http.Response, error) {
 	return p.next.RoundTrip(r)
 }
 
-func TestArtworkPanicFallsBackToClassicURLs(t *testing.T) {
+func TestArtworkPanicKeepsItems(t *testing.T) {
 	f := newFake(t)
 	client := f.srv.Client()
 	client.Transport = panicOnArtwork{client.Transport}
@@ -29,8 +29,8 @@ func TestArtworkPanicFallsBackToClassicURLs(t *testing.T) {
 		t.Fatalf("items = %d, err = %v; want 3", len(res.Items), err)
 	}
 	for _, it := range res.Items {
-		if !strings.HasSuffix(it.CoverURL, "/library_600x900.jpg") {
-			t.Errorf("%s: CoverURL = %q, want the classic one", it.ProductID, it.CoverURL)
+		if it.CoverURL != "" || it.HeroURL != "" {
+			t.Errorf("%s: artwork = %q, %q; want none, so stored URLs stay", it.ProductID, it.CoverURL, it.HeroURL)
 		}
 	}
 }

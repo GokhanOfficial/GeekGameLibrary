@@ -450,6 +450,35 @@ func TestServerErrorIsUpstreamAndSafe(t *testing.T) {
 	}
 }
 
+func TestServerErrorIsRetriedOnce(t *testing.T) {
+	f := newFake(t)
+	var calls atomic.Int32
+	failures := int32(1)
+	f.apiHandler = func(w http.ResponseWriter, _, _ string) {
+		if calls.Add(1) <= failures {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		fmt.Fprint(w, `[{"id":1,"name":"One"}]`)
+	}
+	got, err := f.client().Games(context.Background(), []int64{1})
+	if err != nil || got[1].Name != "One" || calls.Load() != 2 {
+		t.Fatalf("got %v, %v after %d calls", got, err, calls.Load())
+	}
+
+	calls.Store(0)
+	failures = 10
+	if _, err := f.client().Games(context.Background(), []int64{1}); !errors.Is(err, ErrUpstream) || calls.Load() != 2 {
+		t.Fatalf("permanent failure: %v after %d calls, want ErrUpstream after 2", err, calls.Load())
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), serverErrorRetry/5)
+	defer cancel()
+	if _, err := f.client().Games(ctx, []int64{1}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want the backoff to respect the context", err)
+	}
+}
+
 func TestMalformedAndOversizedResponses(t *testing.T) {
 	f := newFake(t)
 	f.apiHandler = func(w http.ResponseWriter, _, _ string) { fmt.Fprint(w, `{"not":"an array"}`) }
@@ -529,5 +558,30 @@ func TestRefsFor(t *testing.T) {
 	}
 	if len(RefsFor(nil)) != 0 || len(RefsFor(map[string]string{"steam": "  "})) != 0 {
 		t.Fatal("empty ids must yield no refs")
+	}
+}
+
+func TestGamesReportsTheSteamAppID(t *testing.T) {
+	f := newFake(t)
+	f.apiHandler = func(w http.ResponseWriter, _, body string) {
+		if !strings.Contains(body, "external_games.external_game_source,external_games.uid") {
+			t.Errorf("query lacks the external games: %s", body)
+		}
+		fmt.Fprint(w, `[
+			{"id":1,"external_games":[{"id":9,"external_game_source":26,"uid":"555"},{"id":8,"external_game_source":1,"uid":"620"},{"id":7,"external_game_source":{"id":1},"uid":" 620 "}]},
+			{"id":2,"external_games":[{"id":6,"external_game_source":1,"uid":"620"},{"id":5,"external_game_source":1,"uid":"621"}]},
+			{"id":3,"external_games":[{"id":4,"external_game_source":1,"uid":"not-an-id"},{"id":3,"external_game_source":1,"uid":"123456789012345678901"},{"id":2,"external_game_source":1}]},
+			{"id":4,"external_games":[{"id":1,"external_game_source":1,"uid":"sub/1"},{"id":10,"external_game_source":1,"uid":"30"}]},
+			{"id":5}
+		]`)
+	}
+	got, err := f.client().Games(t.Context(), []int64{1, 2, 3, 4, 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[int64]string{1: "620", 2: "", 3: "", 4: "30", 5: ""} {
+		if got[id].SteamAppID != want {
+			t.Errorf("game %d: SteamAppID = %q, want %q", id, got[id].SteamAppID, want)
+		}
 	}
 }

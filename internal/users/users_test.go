@@ -215,6 +215,44 @@ func TestDeleteRemovesUserDataAndSettlesOwnedGroups(t *testing.T) {
 	}
 }
 
+func TestDeleteRemovesProductsAndGamesNobodyElseOwns(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	admin, alice, bob := e.user("admin", "admin"), e.user("alice", "user"), e.user("bob", "user")
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := e.db.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []int64{alice, bob} { // account id = user id
+		exec(`INSERT INTO store_accounts (id, user_id, store, external_id, display_name, next_sync_at, created_at) VALUES (?, ?, 'steam', ?, 'x', 0, 0)`, id, id, id)
+	}
+	for id, title := range map[int64]string{1: "Exclusive", 2: "Shared"} {
+		exec(`INSERT INTO games (id, title, sort_title, normalized_title, created_at) VALUES (?, ?, ?, ?, 1)`, id, title, title, title)
+		exec(`INSERT INTO store_products (id, store, store_product_id, title, game_id, created_at, updated_at) VALUES (?, 'steam', ?, ?, ?, 1, 1)`, id, id, title, id)
+		exec(`INSERT INTO ownerships (account_id, product_id, first_seen_at, last_seen_at) VALUES (?, ?, 1, 1)`, alice, id)
+	}
+	exec(`INSERT INTO ownerships (account_id, product_id, first_seen_at, last_seen_at) VALUES (?, 2, 1, 1)`, bob)
+
+	if err := e.svc.Delete(ctx, admin, alice); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"store_products", "games"} {
+		var n, id int64
+		if err := e.db.QueryRow("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM "+table).Scan(&n, &id); err != nil {
+			t.Fatal(err)
+		}
+		if n != 1 || id != 2 {
+			t.Errorf("%s: %d rows, highest id %d; want only the shared one (2)", table, n, id)
+		}
+	}
+	var owned int
+	if err := e.db.QueryRow("SELECT COUNT(*) FROM ownerships WHERE account_id = ? AND product_id = 2", bob).Scan(&owned); err != nil || owned != 1 {
+		t.Errorf("bob's ownerships = %d, %v", owned, err)
+	}
+}
+
 func (e *env) invite(creator int64, kind string, groupID any, token string) {
 	e.t.Helper()
 	if _, err := e.db.Exec(`INSERT INTO invites (token_hash, kind, group_id, created_by, max_uses, expires_at, created_at)

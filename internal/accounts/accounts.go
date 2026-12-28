@@ -261,8 +261,17 @@ func (s *Service) finishLink(ctx context.Context, userID int64, store stores.Sto
 			}
 			accountID = existing.ID
 			// Steam credentials hold only the user's own API key, which a
-			// re-link must not drop.
-			if store != stores.Steam {
+			// re-link must not drop while it can still be read, unless Steam
+			// rejected it: the next sync would only fail with it again.
+			keep := false
+			if store == stores.Steam {
+				blob, err := s.steamCredentials(ctx, q, accountID)
+				if err != nil {
+					return err
+				}
+				keep = blob != nil && existing.StatusCode.String != syncsvc.CodeNeedsReauth
+			}
+			if !keep {
 				if err := s.sync.PersistCredentials(ctx, q, accountID, la.Credentials, la.CredentialsExpireAt); err != nil {
 					return err
 				}
@@ -306,7 +315,7 @@ func (s *Service) finishLink(ctx context.Context, userID int64, store stores.Sto
 	if err != nil {
 		return View{}, err
 	}
-	s.sync.Enqueue(accountID)
+	s.sync.NotifyCredentialsChanged(accountID)
 	return s.view(ctx, userID, accountID)
 }
 
@@ -483,20 +492,50 @@ func (s *Service) steamAccount(ctx context.Context, userID, id int64) (sqlc.Stor
 	return acct, sc, nil
 }
 
-func (s *Service) rewriteSteamKey(ctx context.Context, acct sqlc.StoreAccount, key string) error {
-	blob, err := s.sync.OpenCredentials(ctx, s.q, acct.ID)
-	if err != nil {
-		return fmt.Errorf("accounts: open credentials: %w", err)
+// steamCredentials returns a Steam account's stored credentials, or nil when
+// they can no longer be read (another master key, damaged data). At worst that
+// loses the user's own API key, so callers may start over.
+func (s *Service) steamCredentials(ctx context.Context, q *sqlc.Queries, id int64) ([]byte, error) {
+	blob, err := s.sync.OpenCredentials(ctx, q, id)
+	if err == nil {
+		_, err = steam.WithAPIKey(blob, "")
 	}
-	blob, err = steam.WithAPIKey(blob, key)
+	switch {
+	case err == nil:
+		return blob, nil
+	case errors.Is(err, crypto.ErrDecrypt), errors.Is(err, stores.ErrNeedsReauth): // the latter: not a credentials document
+		s.log.WarnContext(ctx, "accounts: replacing unreadable Steam credentials", "account", id)
+		return nil, nil
+	}
+	return nil, fmt.Errorf("accounts: open credentials: %w", err)
+}
+
+// rewriteSteamKey stores the key (or removes it when empty) and clears the
+// account's failure state in one transaction, then syncs right away: the change
+// may fix a rejected key or a private-profile warning.
+func (s *Service) rewriteSteamKey(ctx context.Context, acct sqlc.StoreAccount, key string) error {
+	err := db.InTx(ctx, s.db, func(q *sqlc.Queries) error {
+		blob, err := s.steamCredentials(ctx, q, acct.ID)
+		if err != nil {
+			return err
+		}
+		blob, err = steam.WithAPIKey(blob, key)
+		if err != nil {
+			return err
+		}
+		if err := s.sync.PersistCredentials(ctx, q, acct.ID, blob, time.Time{}); err != nil {
+			return fmt.Errorf("accounts: store credentials: %w", err)
+		}
+		if err := q.AcctScheduleNow(ctx, sqlc.AcctScheduleNowParams{NextSyncAt: s.now().Unix(), ID: acct.ID}); err != nil {
+			return fmt.Errorf("accounts: schedule sync: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	if err := s.sync.PersistCredentials(ctx, s.q, acct.ID, blob, time.Time{}); err != nil {
-		return fmt.Errorf("accounts: store credentials: %w", err)
-	}
-	// The new key may fix a private-profile warning: sync right away.
-	return s.sync.ScheduleNow(ctx, acct.ID)
+	s.sync.NotifyCredentialsChanged(acct.ID)
+	return nil
 }
 
 // AdminAccount is one row of the admin sync overview.

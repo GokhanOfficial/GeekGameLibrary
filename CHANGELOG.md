@@ -36,6 +36,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Security
 
 - Invite tokens no longer appear in request logs.
+- The login rate limit can no longer be avoided by asking the bundled Kratos for HTML answers, and a login that needs another step no longer clears earlier failures.
+- Nor can it be avoided by naming the user in another field or spelling (`password_identifier`, `IDENTIFIER`), and a login that names the user in both fields is refused.
+- A Steam sign-in with a repeated OpenID parameter is refused.
+- An administrator who loses the role loses the instance invites they made, also if the role returns. A group can no longer be handed to a disabled member.
+- A client that stops reading an image no longer blocks the image proxy for others.
+- A hidden game stays hidden when your copy is split off or matched to another game.
 
 ### Fixed
 
@@ -51,6 +57,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The open library shows new games shortly after a sync finishes, also a scheduled one, without a reload.
 - Epic Games Store giveaways now include revealed holiday mystery-game offers reported with a zero original price and skip `holidaysale-mysterygame*` placeholder slugs when building claim URLs.
 - SteamGridDB batch banner requests now accept `207 Multi-Status` responses so partial misses do not fail the entire batch.
+- Expanded editions, complete and platinum editions, and titles with articles, apostrophes or Roman numerals match the same game in every store. Migration 14 looks up matched Steam and GOG games once more.
+- A title shared by several IGDB games (an original and its remake) no longer joins one of them at random.
+- Epic and GOG games stay in the library when the store drops their catalog entry.
+- A failed Steam artwork lookup no longer replaces working images, store banners replace the IGDB fallback, and a game that gains a Steam copy is looked up at SteamGridDB again.
+- A SteamGridDB entry that fails inside a batch is retried after six hours instead of 30 days, and titles with slashes, accents or editions find their banner.
+- IGDB server errors are retried once, and a failing title search no longer holds back other games or their metadata.
+- Store accounts are asked to sign in again only when the store says the sign-in is invalid, not on a firewall page or another refusal.
+- A Prime giveaway listed by both Amazon Luna and IsThereAnyDeal appears once, and Epic giveaways with a `/home` page address are no longer skipped.
+- The search box keeps the space before the next word, and the admin panel names the free games sources setting.
+- Games added while a store's artwork was unavailable get their images with a later sync.
+- A store answer that lists only items you do not own no longer marks the whole library as missing.
+- Reconnecting a store account or changing a Steam API key during a sync no longer loses the new sign-in; the account syncs again right after.
+- Reconnecting a Steam account, or setting or removing its API key, works again after the master key changed.
+- Reconnecting a Steam account whose own API key Steam rejected removes that key instead of asking to reconnect again, and setting or removing a key clears the "reconnect" status at once, also when Steam is rate limiting.
+- Deleting a user also removes the products and games nobody else owns.
+- Hiding a game only you own from a group closes its detail panel with a short notice instead of showing a load error.
+- Editions of expanded games match the base game, "The Forest" and "Forest" are told apart, and titles with both an edition and a Roman numeral are found.
+- More games owned outside Steam get a SteamGridDB banner: by the Steam AppID IGDB lists (migration 15, filled with the next metadata refresh), and by the title without its edition.
+- A long `Retry-After` no longer stops giveaway refreshes for hours, and an IsThereAnyDeal rate limit is shown as such.
 
 ## [0.1.0] - 2026-12-07
 

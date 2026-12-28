@@ -299,6 +299,11 @@ func (s *Service) Split(ctx context.Context, productID int64) (SplitResult, erro
 	}); err != nil {
 		return SplitResult{}, fmt.Errorf("matching: move product: %w", err)
 	}
+	if p.GameID.Valid {
+		if err := copyOwnersHidden(ctx, q, p, gameID); err != nil {
+			return SplitResult{}, err
+		}
+	}
 	ids := []int64{gameID}
 	if p.GameID.Valid {
 		ids = append(ids, p.GameID.Int64)

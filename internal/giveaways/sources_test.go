@@ -166,6 +166,24 @@ func TestEpicHolidayMysteryAndSlugs(t *testing.T) {
 	}
 }
 
+func TestEpicClaimURLTrimsHomeSuffix(t *testing.T) {
+	const want = "https://store.epicgames.com/en-US/p/example-game"
+	for name, o := range map[string]epicOffer{
+		"product slug": {ProductSlug: "example-game/home", URLSlug: "mystery-game-3"},
+		"whitespace":   {ProductSlug: " example-game/home ", URLSlug: "mystery-game-3"},
+		"plain":        {ProductSlug: "example-game", URLSlug: "mystery-game-3"},
+	} {
+		if got := o.claimURL(); got != want {
+			t.Errorf("%s: claimURL() = %q, want %q", name, got, want)
+		}
+	}
+	for _, slug := range []string{"mystery-game-3/home", "example/other", "/home"} {
+		if got := (epicOffer{ProductSlug: slug}).claimURL(); got != "" {
+			t.Errorf("claimURL(%q) = %q, want none", slug, got)
+		}
+	}
+}
+
 func TestEpicDropsSharedMysteryPlaceholderItemID(t *testing.T) {
 	now := time.Date(2026, 12, 18, 17, 0, 0, 0, time.UTC)
 	activePromo := fmt.Sprintf(
@@ -403,6 +421,20 @@ func TestConcurrentLunaSessions(t *testing.T) {
 	for range 4 {
 		if err := <-done; err != nil {
 			t.Error(err)
+		}
+	}
+}
+
+func TestRetryTimeIsCapped(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for raw, want := range map[string]time.Duration{
+		"60": time.Minute, "86400": 15 * time.Minute, "18446744073709551615": 15 * time.Minute,
+		now.Add(2 * time.Minute).Format(http.TimeFormat): 2 * time.Minute,
+		now.AddDate(50, 0, 0).Format(http.TimeFormat):    15 * time.Minute,
+		"": 5 * time.Second,
+	} {
+		if got := retryTime(raw, now).Sub(now); got != want {
+			t.Errorf("retryTime(%q) = now+%s, want now+%s", raw, got, want)
 		}
 	}
 }

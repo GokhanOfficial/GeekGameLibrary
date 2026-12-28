@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	stdsync "sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,6 +35,8 @@ type linkConn struct {
 	account   stores.LinkedAccount
 	completeE error
 	unlinkE   error
+
+	fetch func(context.Context, stores.AccountRef, []byte) (stores.LibraryResult, error) // nil: one game
 
 	gotState    []byte
 	gotInput    string
@@ -64,10 +67,13 @@ func (c *linkConn) CompleteLink(_ context.Context, r stores.CompleteLinkRequest)
 	}
 	return c.account, nil
 }
-func (c *linkConn) FetchLibrary(context.Context, stores.AccountRef, []byte) (stores.LibraryResult, error) {
+func (c *linkConn) FetchLibrary(ctx context.Context, ref stores.AccountRef, creds []byte) (stores.LibraryResult, error) {
 	c.mu.Lock()
 	c.fetches++
 	c.mu.Unlock()
+	if c.fetch != nil {
+		return c.fetch(ctx, ref, creds)
+	}
 	return stores.LibraryResult{Items: []stores.OwnedItem{{ProductID: "p1", Title: "Game"}}}, nil
 }
 func (c *linkConn) Unlink(_ context.Context, creds []byte) error {
@@ -392,6 +398,55 @@ func TestSteamRelinkKeepsOwnAPIKey(t *testing.T) {
 	}
 }
 
+// A key Steam rejected must not survive the reconnect that is meant to fix it:
+// the next sync would only fail with it again.
+func TestSteamRelinkDropsRejectedOwnAPIKey(t *testing.T) {
+	const ownKey = "0123456789ABCDEF0123456789ABCDEF"
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-webapi-key") == ownKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"response":{"game_count":1,"games":[{"appid":1,"name":"G"}]}}`))
+	}))
+	defer api.Close()
+
+	e := newEnv(t, stores.Steam, stores.LinkRedirect)
+	e.conn.account = stores.LinkedAccount{ExternalID: "76561198000000001", DisplayName: "S", Credentials: []byte(`{"v":1}`)}
+	sc := steam.New(steam.Options{APIKey: "FEDCBA9876543210FEDCBA9876543210", APIBaseURL: api.URL, StoreBaseURL: api.URL, AssetBaseURL: api.URL, Realm: "https://ggl.example.com"})
+	e.conn.fetch = sc.FetchLibrary
+	ctx := context.Background()
+	link := func() int64 {
+		t.Helper()
+		ls, _ := e.svc.Begin(ctx, alice, stores.Steam)
+		v, err := e.svc.CompleteSteam(ctx, alice, ls.FlowID, url.Values{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.sync.Wait()
+		return v.ID
+	}
+	id := link()
+	blob, err := steam.WithAPIKey([]byte(`{"v":1}`), ownKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.sync.PersistCredentials(ctx, e.q, id, blob, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	e.sync.RunAccount(ctx, id)
+	list, _ := e.svc.List(ctx, alice)
+	if list[0].Status != syncsvc.StatusNeedsReauth || !list[0].HasOwnAPIKey {
+		t.Fatalf("after the 401: %+v, want needs_reauth with the own key", list[0])
+	}
+
+	link()
+	list, _ = e.svc.List(ctx, alice)
+	if list[0].Status != "ok" || list[0].StatusCode != nil || list[0].HasOwnAPIKey {
+		t.Errorf("after the relink: %+v, want ok without an own key", list[0])
+	}
+}
+
 func TestDeleteUnlinksBestEffortAndCascades(t *testing.T) {
 	e := newEnv(t, stores.GOG, stores.LinkPaste)
 	ctx := context.Background()
@@ -498,6 +553,105 @@ func TestSetAndClearSteamKey(t *testing.T) {
 	if list, _ := e.svc.List(ctx, alice); list[0].HasOwnAPIKey {
 		t.Error("key not removed")
 	}
+
+	// Both work again after the master key changed.
+	e.loseSteamCredentials(t, id)
+	if err := e.svc.SetSteamKey(ctx, alice, id, goodKey); err != nil {
+		t.Fatalf("set over unreadable credentials: %v", err)
+	}
+	e.sync.Wait()
+	if list, _ := e.svc.List(ctx, alice); !list[0].HasOwnAPIKey {
+		t.Error("key not stored over unreadable credentials")
+	}
+	e.loseSteamCredentials(t, id)
+	if err := e.svc.ClearSteamKey(ctx, alice, id); err != nil {
+		t.Fatalf("clear over unreadable credentials: %v", err)
+	}
+	e.sync.Wait()
+	if got, err := e.sync.OpenCredentials(ctx, e.q, id); err != nil || string(got) != `{"v":1}` {
+		t.Errorf("credentials after clearing = %q, %v", got, err)
+	}
+}
+
+// Changing the key answers a needs_reauth status at once: the scheduler skips
+// such accounts, so a first sync that is rate limited or cut off by a shutdown
+// would otherwise leave the account stuck.
+func TestSteamKeyChangeClearsNeedsReauth(t *testing.T) {
+	const goodKey = "0123456789ABCDEF0123456789ABCDEF"
+	for _, code := range []string{syncsvc.CodeNeedsReauth, syncsvc.CodeCredsUnreadable} {
+		for _, op := range []string{"set", "clear"} {
+			for _, sync := range []string{"rate limited", "shut down"} {
+				t.Run(code+"/"+op+"/"+sync, func(t *testing.T) {
+					var validated atomic.Bool
+					api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						// Only the validation of a new key gets an answer.
+						if op == "set" && validated.CompareAndSwap(false, true) {
+							_, _ = w.Write([]byte(`{"response":{"game_count":1,"games":[{"appid":1,"name":"G"}]}}`))
+							return
+						}
+						w.WriteHeader(http.StatusTooManyRequests)
+					}))
+					defer api.Close()
+
+					e := newEnv(t, stores.GOG, stores.LinkPaste)
+					log := slog.New(slog.NewTextHandler(io.Discard, nil))
+					now := func() time.Time { return e.now }
+					reg := syncsvc.NewRegistry(syncsvc.RegistryConfig{BaseURL: "https://ggl.example.com"})
+					reg.Register(steam.New(steam.Options{APIKey: "FEDCBA9876543210FEDCBA9876543210", APIBaseURL: api.URL, StoreBaseURL: api.URL, AssetBaseURL: api.URL, Realm: "https://ggl.example.com"}))
+					e.sync = syncsvc.New(syncsvc.Options{DB: e.db, Sealer: e.sealer, Registry: reg, Log: log, Now: now})
+					e.svc = New(Options{DB: e.db, Registry: reg, Sync: e.sync, Sealer: e.sealer, BaseURL: "https://ggl.example.com", Log: log, Now: now})
+					ctx := context.Background()
+					due := e.now
+					if sync == "shut down" {
+						stopped, cancel := context.WithCancel(ctx)
+						cancel()
+						e.sync.Start(stopped)
+					} else {
+						due = due.Add(24 * time.Hour) // past the rate limit's retry
+					}
+
+					id, err := e.q.AcctInsert(ctx, sqlc.AcctInsertParams{UserID: alice, Store: "steam", ExternalID: "76561198000000001", DisplayName: "S", NextSyncAt: 1 << 40, CreatedAt: 1})
+					if err != nil {
+						t.Fatal(err)
+					}
+					sealed, err := e.sync.SealCredentials(id, []byte(`{"v":1,"api_key":"00000000000000000000000000000000"}`))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := e.q.CredInsert(ctx, sqlc.CredInsertParams{AccountID: id, Ciphertext: sealed, KeyVersion: 1, UpdatedAt: 1}); err != nil {
+						t.Fatal(err)
+					}
+					if code == syncsvc.CodeCredsUnreadable {
+						e.loseSteamCredentials(t, id)
+					}
+					if _, err := e.db.Exec(`UPDATE store_accounts SET status = 'needs_reauth', status_code = ?, last_error = 'x' WHERE id = ?`, code, id); err != nil {
+						t.Fatal(err)
+					}
+
+					if op == "set" {
+						err = e.svc.SetSteamKey(ctx, alice, id, goodKey)
+					} else {
+						err = e.svc.ClearSteamKey(ctx, alice, id)
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					e.sync.Wait()
+					acct, err := e.q.AcctGet(ctx, id)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if acct.Status != "ok" || acct.StatusCode.Valid || acct.LastError.Valid {
+						t.Errorf("status %q code %v error %v, want a clean ok", acct.Status, acct.StatusCode, acct.LastError)
+					}
+					ids, err := e.q.SyncListDue(ctx, sqlc.SyncListDueParams{NextSyncAt: due.Unix(), Limit: 10})
+					if err != nil || len(ids) != 1 || ids[0] != id {
+						t.Errorf("due accounts = %v, %v; want [%d]", ids, err, id)
+					}
+				})
+			}
+		}
+	}
 }
 
 func TestUnlinkAllForUserCallsEveryConnectorBestEffortAndKeepsRows(t *testing.T) {
@@ -533,5 +687,58 @@ func TestUnlinkAllForUserCallsEveryConnectorBestEffortAndKeepsRows(t *testing.T)
 	}
 	if n := e.count(t, `SELECT COUNT(*) FROM store_accounts`); n != 3 {
 		t.Fatalf("UnlinkAllForUser must leave row removal to the deletion: %d accounts", n)
+	}
+}
+
+// loseSteamCredentials replaces the account's credentials with ones sealed
+// under another master key.
+func (e *env) loseSteamCredentials(t *testing.T, id int64) {
+	t.Helper()
+	other, err := crypto.NewSealer(bytes.Repeat([]byte{9}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := other.Seal([]byte(`{"v":1}`), crypto.AAD("store_credentials", id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.setCredentials(t, id, sealed)
+}
+
+func (e *env) setCredentials(t *testing.T, id int64, sealed []byte) {
+	t.Helper()
+	if _, err := e.db.Exec(`UPDATE store_credentials SET ciphertext = ? WHERE account_id = ?`, sealed, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSteamRelinkRepairsUnreadableCredentials(t *testing.T) {
+	e := newEnv(t, stores.Steam, stores.LinkRedirect)
+	e.conn.account = stores.LinkedAccount{ExternalID: "76561198000000001", DisplayName: "S", Credentials: []byte(`{"v":1}`)}
+	ctx := context.Background()
+	link := func() int64 {
+		t.Helper()
+		ls, _ := e.svc.Begin(ctx, alice, stores.Steam)
+		v, err := e.svc.CompleteSteam(ctx, alice, ls.FlowID, url.Values{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.sync.Wait()
+		return v.ID
+	}
+	id := link()
+	corrupt, err := e.sync.SealCredentials(id, []byte(`not json`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, lose := range map[string]func(){
+		"other master key": func() { e.loseSteamCredentials(t, id) },
+		"corrupt document": func() { e.setCredentials(t, id, corrupt) },
+	} {
+		lose()
+		link()
+		if got, err := e.sync.OpenCredentials(ctx, e.q, id); err != nil || string(got) != `{"v":1}` {
+			t.Errorf("%s: credentials after the relink = %q, %v", name, got, err)
+		}
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/safe"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/stores"
 )
 
 const artworkBatchSize = 100
@@ -23,8 +24,8 @@ type artwork struct {
 	hero  string // library hero
 }
 
-// classicArtwork returns the unhashed asset URLs used by older apps and as the
-// fallback when the store lookup is unavailable.
+// classicArtwork returns the unhashed asset URLs used by older apps, for which
+// the store lookup knows no assets.
 func (c *Connector) classicArtwork(appID int64) artwork {
 	base := c.assets + "/steam/apps/" + strconv.FormatInt(appID, 10) + "/"
 	return artwork{cover: base + "library_600x900.jpg", hero: base + "header.jpg"}
@@ -48,11 +49,12 @@ type browseItemsResponse struct {
 
 // lookupArtwork resolves exact artwork URLs through
 // IStoreBrowseService/GetItems/v1, which needs no API key. Apps the lookup
-// cannot resolve are absent from the result and get classic URLs. Failures are
-// swallowed, so artwork never fails a library fetch; only context
-// cancellation is returned.
-func (c *Connector) lookupArtwork(ctx context.Context, appIDs []int64) (map[int64]artwork, error) {
-	out := make(map[int64]artwork, len(appIDs))
+// knows no assets for are absent from the result and get classic URLs. Artwork
+// never fails a library fetch: apps whose batch failed are reported in failed,
+// and only context cancellation is returned.
+func (c *Connector) lookupArtwork(ctx context.Context, appIDs []int64) (out map[int64]artwork, failed map[int64]bool, err error) {
+	out, failed = make(map[int64]artwork, len(appIDs)), map[int64]bool{}
+	var mu sync.Mutex // guards failed
 	var wg sync.WaitGroup
 	batches := (len(appIDs) + artworkBatchSize - 1) / artworkBatchSize
 	results := make([]map[int64]artwork, batches)
@@ -63,11 +65,13 @@ func (c *Connector) lookupArtwork(ctx context.Context, appIDs []int64) (map[int6
 				start := i * artworkBatchSize
 				batch := appIDs[start:min(start+artworkBatchSize, len(appIDs))]
 				results[i] = make(map[int64]artwork, len(batch))
-				// Artwork is optional: these apps fall back to classic URLs.
-				_ = safe.Call(func() error {
-					c.lookupBatch(ctx, batch, results[i])
-					return nil
-				})
+				if err := safe.Call(func() error { return c.lookupBatch(ctx, batch, results[i]) }); err != nil {
+					mu.Lock()
+					for _, id := range batch {
+						failed[id] = true
+					}
+					mu.Unlock()
+				}
 			}
 		})
 	}
@@ -76,12 +80,12 @@ func (c *Connector) lookupArtwork(ctx context.Context, appIDs []int64) (map[int6
 		maps.Copy(out, batch)
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return out, nil
+	return out, failed, nil
 }
 
-func (c *Connector) lookupBatch(ctx context.Context, ids []int64, out map[int64]artwork) {
+func (c *Connector) lookupBatch(ctx context.Context, ids []int64, out map[int64]artwork) error {
 	type idRef struct {
 		AppID int64 `json:"appid"`
 	}
@@ -95,16 +99,19 @@ func (c *Connector) lookupBatch(ctx context.Context, ids []int64, out map[int64]
 		"data_request": map[string]any{"include_assets": true},
 	})
 	if err != nil {
-		return
+		return err
 	}
 	u := c.api + "/IStoreBrowseService/GetItems/v1/?" + url.Values{"input_json": {string(input)}}.Encode()
 	status, body, err := c.get(ctx, "GetItems", u, "") // public endpoint, no key
-	if err != nil || status != http.StatusOK {
-		return
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return stores.UpstreamError("steam GetItems", status)
 	}
 	var resp browseItemsResponse
 	if json.Unmarshal(body, &resp) != nil {
-		return
+		return stores.UpstreamError("steam GetItems", status)
 	}
 	for _, it := range resp.Response.StoreItems {
 		if it.Success != 1 || it.Assets == nil || it.ID <= 0 {
@@ -131,6 +138,7 @@ func (c *Connector) lookupBatch(ctx context.Context, ids []int64, out map[int64]
 		}
 		out[it.ID] = a
 	}
+	return nil
 }
 
 // assetURL expands an asset_url_format such as

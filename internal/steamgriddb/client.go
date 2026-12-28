@@ -141,12 +141,20 @@ type searchResp struct {
 	Data    []searchGame `json:"data"`
 }
 
+// SteamBannerResult is the outcome per Steam AppID. An id in none of the maps is
+// unknown to SteamGridDB.
+type SteamBannerResult struct {
+	Found      map[string]string // AppID to grid URL
+	KnownEmpty map[string]bool   // SteamGridDB has the game but no matching grid
+	Failed     map[string]bool   // not answered; worth another try
+}
+
 // BannersBySteamIDs returns the top-ranked static horizontal grid URL (920x430
-// or 460x215) for each known Steam AppID. AppIDs SteamGridDB does not know or
-// that have no matching grid are omitted from the returned map.
-func (c *Client) BannersBySteamIDs(ctx context.Context, appIDs []string) (map[string]string, error) {
+// or 460x215) for each Steam AppID, or why there is none. With an error the
+// result holds what was answered before it.
+func (c *Client) BannersBySteamIDs(ctx context.Context, appIDs []string) (SteamBannerResult, error) {
 	if !c.Configured() {
-		return nil, ErrNotConfigured
+		return SteamBannerResult{}, ErrNotConfigured
 	}
 	uniq := make([]string, 0, len(appIDs))
 	seen := make(map[string]bool, len(appIDs))
@@ -157,7 +165,7 @@ func (c *Client) BannersBySteamIDs(ctx context.Context, appIDs []string) (map[st
 			uniq = append(uniq, id)
 		}
 	}
-	out := make(map[string]string, len(uniq))
+	out := SteamBannerResult{Found: map[string]string{}, KnownEmpty: map[string]bool{}, Failed: map[string]bool{}}
 	for start := 0; start < len(uniq); start += steamBatchSize {
 		chunk := uniq[start:min(start+steamBatchSize, len(uniq))]
 		if err := c.fetchSteamChunk(ctx, chunk, out); err != nil {
@@ -167,7 +175,7 @@ func (c *Client) BannersBySteamIDs(ctx context.Context, appIDs []string) (map[st
 	return out, nil
 }
 
-func (c *Client) fetchSteamChunk(ctx context.Context, chunk []string, out map[string]string) error {
+func (c *Client) fetchSteamChunk(ctx context.Context, chunk []string, out SteamBannerResult) error {
 	endpoint := c.apiBase + "/grids/steam/" + strings.Join(chunk, ",") + "?" + gridQuery
 	body, status, err := c.get(ctx, endpoint, len(chunk) > 1)
 	if err != nil {
@@ -182,7 +190,9 @@ func (c *Client) fetchSteamChunk(ctx context.Context, chunk []string, out map[st
 			return fmt.Errorf("steamgriddb: grids/steam: malformed response: %w", ErrUpstream)
 		}
 		if u := pickGrid(resp.Data); u != "" {
-			out[chunk[0]] = u
+			out.Found[chunk[0]] = u
+		} else {
+			out.KnownEmpty[chunk[0]] = true
 		}
 		return nil
 	}
@@ -190,56 +200,58 @@ func (c *Client) fetchSteamChunk(ctx context.Context, chunk []string, out map[st
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return fmt.Errorf("steamgriddb: grids/steam batch: malformed response: %w", ErrUpstream)
 	}
-	for i, entry := range resp.Data {
-		if i >= len(chunk) || !entry.Success || len(entry.Data) == 0 {
+	for i, id := range chunk {
+		if i >= len(resp.Data) { // truncated answer
+			out.Failed[id] = true
 			continue
 		}
-		var items []gridItem
-		if err := json.Unmarshal(entry.Data, &items); err != nil {
-			return fmt.Errorf("steamgriddb: grids/steam batch: malformed response: %w", ErrUpstream)
-		}
-		if u := pickGrid(items); u != "" {
-			out[chunk[i]] = u
+		switch entry := resp.Data[i]; {
+		case entry.Success:
+			var items []gridItem
+			if len(entry.Data) > 0 && json.Unmarshal(entry.Data, &items) != nil {
+				out.Failed[id] = true
+			} else if u := pickGrid(items); u != "" {
+				out.Found[id] = u
+			} else {
+				out.KnownEmpty[id] = true
+			}
+		case entry.Status == http.StatusUnauthorized || entry.Status == http.StatusForbidden:
+			return ErrAuth
+		case entry.Status != http.StatusNotFound:
+			out.Failed[id] = true
 		}
 	}
 	return nil
 }
 
 // BannerByTitle searches SteamGridDB by game title and returns the top-ranked
-// static horizontal grid URL when an exact normalized-title match exists. It
-// returns ("", nil) when no confident match or grid exists.
-func (c *Client) BannerByTitle(ctx context.Context, title string) (string, error) {
+// static horizontal grid URL of the one game with that title. normalize reduces
+// a title to its comparison key, which is searched for when the title as written
+// finds nothing ("Control Ultimate Edition"). It returns ("", nil) when there is no such
+// game, several share the title, or it has no grid.
+func (c *Client) BannerByTitle(ctx context.Context, title string, normalize func(string) string) (string, error) {
 	if !c.Configured() {
 		return "", ErrNotConfigured
 	}
-	want := normKey(title)
-	if want == "" {
+	if normKey(title) == "" || normalize(title) == "" {
 		return "", nil
 	}
-	endpoint := c.apiBase + "/search/autocomplete/" + url.PathEscape(strings.TrimSpace(title))
-	body, status, err := c.get(ctx, endpoint, false)
+	// Servers may decode an escaped slash in a path, which would cut the term.
+	term := strings.Join(strings.Fields(strings.ReplaceAll(title, "/", " ")), " ")
+	games, err := c.search(ctx, term)
 	if err != nil {
 		return "", err
 	}
-	if status == http.StatusNotFound {
-		return "", nil
+	key := normalize(title)
+	gameID, matched := pickGame(games, normKey(title), normKey)
+	if !matched {
+		gameID, matched = pickGame(games, key, normalize)
 	}
-	var sr searchResp
-	if err := json.Unmarshal(body, &sr); err != nil {
-		return "", fmt.Errorf("steamgriddb: search: malformed response: %w", ErrUpstream)
-	}
-	var gameID int64
-	for _, g := range sr.Data {
-		if g.ID <= 0 || normKey(g.Name) != want {
-			continue
+	if !matched && key != strings.ToLower(term) {
+		if games, err = c.search(ctx, key); err != nil {
+			return "", err
 		}
-		if g.Verified {
-			gameID = g.ID
-			break
-		}
-		if gameID == 0 {
-			gameID = g.ID
-		}
+		gameID, _ = pickGame(games, key, normalize)
 	}
 	if gameID == 0 {
 		return "", nil
@@ -257,6 +269,44 @@ func (c *Client) BannerByTitle(ctx context.Context, title string) (string, error
 		return "", fmt.Errorf("steamgriddb: grids/game: malformed response: %w", ErrUpstream)
 	}
 	return pickGrid(gr.Data), nil
+}
+
+// search lists the games SteamGridDB suggests for term.
+func (c *Client) search(ctx context.Context, term string) ([]searchGame, error) {
+	body, status, err := c.get(ctx, c.apiBase+"/search/autocomplete/"+url.PathEscape(term), false)
+	if err != nil || status == http.StatusNotFound {
+		return nil, err
+	}
+	var sr searchResp
+	if err := json.Unmarshal(body, &sr); err != nil {
+		return nil, fmt.Errorf("steamgriddb: search: malformed response: %w", ErrUpstream)
+	}
+	return sr.Data, nil
+}
+
+// pickGame returns the one game whose name has the key want, preferring
+// verified entries, or 0 when there is none or several. matched reports whether
+// any name had the key.
+func pickGame(games []searchGame, want string, key func(string) string) (id int64, matched bool) {
+	verified, others := map[int64]bool{}, map[int64]bool{}
+	for _, g := range games {
+		switch {
+		case g.ID <= 0 || key(g.Name) != want:
+		case g.Verified:
+			verified[g.ID] = true
+		default:
+			others[g.ID] = true
+		}
+	}
+	ids := verified
+	if len(ids) == 0 {
+		ids = others
+	}
+	if len(ids) == 1 {
+		for id = range ids {
+		}
+	}
+	return id, len(ids) > 0
 }
 
 func pickGrid(items []gridItem) string {

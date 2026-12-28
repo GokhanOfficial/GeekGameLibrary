@@ -36,7 +36,8 @@ type Result struct {
 
 // matchProduct attaches p to a game. Match-locked products are never
 // touched. Otherwise p joins the game with the same normalized title or, when
-// there is none, a new game is created from the product. q must run inside a
+// there is none or several IGDB games share it, a new game is created from the
+// product. q must run inside a
 // transaction when the caller needs find-or-create to be atomic.
 func matchProduct(ctx context.Context, q *sqlc.Queries, p sqlc.StoreProduct, now time.Time) (Result, error) {
 	if p.MatchLocked != 0 {
@@ -51,6 +52,9 @@ func matchProduct(ctx context.Context, q *sqlc.Queries, p sqlc.StoreProduct, now
 	switch {
 	case err == nil:
 		if err := fillArtwork(ctx, q, gameID, cover, hero); err != nil {
+			return Result{}, err
+		}
+		if err := requeueBanner(ctx, q, p, gameID); err != nil {
 			return Result{}, err
 		}
 	case errors.Is(err, sql.ErrNoRows):

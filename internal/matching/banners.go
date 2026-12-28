@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/GokhanOfficial/GeekGameLibrary/internal/db/sqlc"
+	"github.com/GokhanOfficial/GeekGameLibrary/internal/steamgriddb"
 )
 
 const (
@@ -24,8 +25,8 @@ const (
 // horizontal game banners (920x430 / 460x215 static grids).
 type SteamGridDB interface {
 	Configured() bool
-	BannersBySteamIDs(ctx context.Context, appIDs []string) (map[string]string, error)
-	BannerByTitle(ctx context.Context, title string) (string, error)
+	BannersBySteamIDs(ctx context.Context, appIDs []string) (steamgriddb.SteamBannerResult, error)
+	BannerByTitle(ctx context.Context, title string, normalize func(string) string) (string, error)
 }
 
 // SteamGridDBEnabled reports whether a SteamGridDB API key is configured.
@@ -180,7 +181,7 @@ func (s *Service) lookupBanners(ctx context.Context, rows []sqlc.MatchListGamesN
 			steamIDs = append(steamIDs, r.SteamAppID)
 		}
 	}
-	bySteam := map[string]string{}
+	var bySteam steamgriddb.SteamBannerResult
 	var steamErr error
 	if len(steamIDs) > 0 {
 		if bySteam, steamErr = s.sgdb.BannersBySteamIDs(ctx, steamIDs); steamErr != nil && ctx.Err() == nil {
@@ -190,16 +191,18 @@ func (s *Service) lookupBanners(ctx context.Context, rows []sqlc.MatchListGamesN
 	found := make(map[int64]bannerResult, len(rows))
 	inARow := 0
 	for _, r := range rows {
-		if u := bySteam[r.SteamAppID]; r.SteamAppID != "" && u != "" {
+		if u := bySteam.Found[r.SteamAppID]; u != "" || bySteam.KnownEmpty[r.SteamAppID] {
+			// Without a grid for this very game, a title search could only find
+			// the banner of another one.
 			found[r.ID] = bannerResult{url: u}
 			continue
 		}
-		u, err := s.sgdb.BannerByTitle(ctx, r.Title)
+		u, err := s.sgdb.BannerByTitle(ctx, r.Title, Normalize)
 		if ctx.Err() != nil {
 			return found, ctx.Err()
 		}
 		// No match by title settles nothing while the Steam id is unanswered.
-		unanswered := steamErr != nil && r.SteamAppID != "" && u == ""
+		unanswered := r.SteamAppID != "" && u == "" && (steamErr != nil || bySteam.Failed[r.SteamAppID])
 		found[r.ID] = bannerResult{url: u, failed: err != nil || unanswered}
 		if err == nil {
 			inARow = 0

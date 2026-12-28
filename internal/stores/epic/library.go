@@ -153,9 +153,14 @@ func (c *Connector) FetchLibrary(ctx context.Context, _ stores.AccountRef, blob 
 	}
 
 	items := make([]stores.OwnedItem, 0, len(entries))
+	var unresolved []string
 	for _, e := range entries {
 		ci, ok := catalog[e.key()]
-		if !ok || !isGame(ci) {
+		if !ok {
+			unresolved = append(unresolved, e.key())
+			continue
+		}
+		if !isGame(ci) {
 			continue
 		}
 		item := buildItem(e, ci)
@@ -167,7 +172,7 @@ func (c *Connector) FetchLibrary(ctx context.Context, _ stores.AccountRef, blob 
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
-	return withCreds(stores.LibraryResult{Items: items})
+	return withCreds(stores.LibraryResult{Items: items, UnresolvedIDs: unresolved})
 }
 
 // keepRecord applies legendary's library-level filters: Unreal/Fab content

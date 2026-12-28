@@ -11,7 +11,10 @@ import { Field } from '@/components/ui/fields'
 import { useToast } from '@/components/ui/toast'
 import { errorText } from '@/lib/errors'
 
-const ORDER = ['sync.interval', 'igdb.client_id', 'igdb.client_secret', 'steam.api_key', 'steamgriddb.api_key', 'itad.api_key']
+const ORDER = [
+  'sync.interval', 'igdb.client_id', 'igdb.client_secret', 'steam.api_key', 'steamgriddb.api_key',
+  'giveaway.sources', 'itad.api_key',
+]
 /** Duration such as 12h, 90m or 1h30m; the server enforces the 15m to 720h range. */
 const DURATION = /^(\d+(\.\d+)?(h|m|s))+$/
 

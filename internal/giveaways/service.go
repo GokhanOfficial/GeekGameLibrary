@@ -158,7 +158,7 @@ func (s *Service) refresh(ctx context.Context) error {
 func (s *Service) refreshSource(ctx context.Context, source Source) (code string, failed bool) {
 	items, err := source.Fetch(ctx)
 	switch {
-	case errors.Is(err, errLimited):
+	case errors.Is(err, errLimited), errors.Is(err, itad.ErrRateLimited):
 		return "rate_limit", true
 	case err != nil:
 		return "fetch", true

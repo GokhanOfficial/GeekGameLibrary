@@ -34,6 +34,7 @@ type Game struct {
 	TtbCompletelyS      sql.NullInt64
 	TtbCount            sql.NullInt64
 	TtbCheckedAt        sql.NullInt64
+	IgdbSteamAppID      sql.NullString
 }
 
 type Giveaway struct {

@@ -197,3 +197,55 @@ func TestStoredRoleFollowsTheIdentity(t *testing.T) {
 		}
 	}
 }
+
+// Instance invites carry an admin's authority, so they end with it for good.
+func TestDemotionRevokesInstanceInvites(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	id := kratos.Identity{ID: "k", Username: "ada", Role: "admin"}
+	resolve := func(role string) int64 {
+		t.Helper()
+		id.Role = role
+		u, err := f.svc.ResolveIdentity(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u.ID
+	}
+	ada, other := resolve("admin"), f.addUser(t, "other", RoleAdmin)
+	for _, stmt := range []string{
+		`INSERT INTO groups (id, name, created_at) VALUES (1, 'G', 1)`,
+		`INSERT INTO invites (id, token_hash, kind, group_id, created_by, max_uses, expires_at, revoked_at, created_at) VALUES
+			(1, x'01', 'instance', NULL, ?1, 1, 9999999999, NULL, 1), (2, x'02', 'instance', NULL, ?1, 1, 9999999999, 5, 1),
+			(3, x'03', 'group', 1, ?1, 1, 9999999999, NULL, 1), (4, x'04', 'instance', NULL, ?2, 1, 9999999999, NULL, 1)`,
+	} {
+		var args []any
+		if strings.Contains(stmt, "?1") {
+			args = []any{ada, other}
+		}
+		if _, err := f.db.Exec(stmt, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	revoked := func(invite int64) int64 {
+		t.Helper()
+		var at int64
+		if err := f.db.QueryRow(`SELECT COALESCE(revoked_at, 0) FROM invites WHERE id = ?`, invite).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	if resolve("admin"); revoked(1) != 0 {
+		t.Fatal("an unchanged admin lost an invite")
+	}
+	now := f.clock.Now().Unix()
+	for _, role := range []string{"user", "admin"} {
+		resolve(role)
+		if a, b := revoked(1), revoked(2); a != now || b != 5 {
+			t.Errorf("as %s: invites revoked at %d and %d, want %d and 5", role, a, b, now)
+		}
+		if revoked(3) != 0 || revoked(4) != 0 {
+			t.Errorf("as %s: a group invite or another admin's invite was revoked", role)
+		}
+	}
+}

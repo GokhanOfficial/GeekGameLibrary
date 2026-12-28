@@ -151,6 +151,68 @@ func TestDedupPrefersLunaOverITAD(t *testing.T) {
 	}
 }
 
+// Prime giveaways are often redeemed on GOG or Epic. ITAD only names the shop
+// that gives them away, Luna also the store that redeems them.
+func TestDedupPrimeGiveawaysAcrossRedeemStores(t *testing.T) {
+	const prime = "amazon"
+	for _, tc := range []struct {
+		name                            string
+		lunaRedeem, itadShop, itadTitle string
+		itadStart                       int64
+		want                            int
+	}{
+		{"redeemed on GOG", "gog", prime, "The Example Game", 10, 1},
+		{"redeemed on Epic", "epic", prime, "Example Game", 10, 1},
+		{"unknown redemption store", "", prime, "Example Game", 10, 1},
+		{"another game", "gog", prime, "Other Game", 10, 2},
+		{"disjoint windows", "gog", prime, "Example Game", 30, 2},
+		{"another shop", "gog", "steam", "Example Game", 10, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := []sqlc.Giveaway{
+				{ID: 1, Source: sourceITAD, ShopStore: nonempty(tc.itadShop), RedeemStore: nonempty(tc.itadShop), PublishedAt: tc.itadStart},
+				{ID: 2, Source: sourceLuna, ShopStore: nonempty(prime), RedeemStore: nonempty(tc.lunaRedeem), PublishedAt: 5, ExpiresAt: unixTime(time.Unix(20, 0))},
+			}
+			games := []sqlc.GiveawayGame{
+				{GiveawayID: 1, Title: tc.itadTitle, StoreIds: `{"gog":["15"]}`},
+				{GiveawayID: 2, Title: "Example Game", StoreIds: "{}"},
+			}
+			got, gotGames, err := deduplicate(rows, games)
+			if err != nil || len(got) != tc.want || len(gotGames) != tc.want || tc.want == 1 && got[0].Source != sourceLuna {
+				t.Fatalf("deduplicate = %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestPrimeGiveawayFromTwoSourcesIsListedOnce(t *testing.T) {
+	conn := dbtest.Open(t)
+	mustExec(t, conn, "INSERT INTO users (id, username, display_name, role, created_at) VALUES (1,'viewer','Viewer','user',1)")
+	now := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	source := func(name, shopStore, redeemStore string) Source {
+		return testSource{name, func(context.Context) ([]Item, error) {
+			expires := now.Add(48 * time.Hour)
+			return []Item{{ExternalID: "1", Title: "Example Game", ShopName: "Prime Gaming", ShopStore: shopStore, RedeemStore: redeemStore,
+				URL: "https://example.com/claim", DetailsURL: "https://example.com/details", Published: now, Expires: &expires,
+				Games: []ItemGame{{Title: "Example Game"}}}}, nil
+		}}
+	}
+	store := shopStore(1, "Prime Gaming")
+	signer := imgproxy.NewSigner(bytes.Repeat([]byte{1}, 32))
+	svc := New(Options{DB: conn, Sources: []Source{source(sourceITAD, store, store), source(sourceLuna, "amazon", "gog")},
+		Library: library.New(conn, signer, nil), Signer: signer, Now: func() time.Time { return now }})
+	if err := svc.refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.List(t.Context(), 1, library.Scope{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.UnownedCount != 1 || len(got.Giveaways) != 1 || got.Giveaways[0].Source != sourceLuna {
+		t.Fatalf("unowned %d, giveaways %+v; want the Luna one only", got.UnownedCount, got.Giveaways)
+	}
+}
+
 func TestEpicTitleFallbackAndReadTimeResolution(t *testing.T) {
 	conn := dbtest.Open(t)
 	mustExec(t, conn, "INSERT INTO users (id, username, display_name, role, created_at) VALUES (1,'alice','Alice','user',1),(2,'bob','Bob','user',1)")

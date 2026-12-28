@@ -217,3 +217,244 @@ func TestLookupExternalCollapsesTwoParentHops(t *testing.T) {
 		t.Fatalf("got %v", got)
 	}
 }
+
+// Steam and GOG resolve through external ids, Epic through titles: both must
+// name the same game for an expanded edition.
+func TestExpandedGameResolvesToParentEitherWay(t *testing.T) {
+	const game = `{"id":32,"name":"Example Quest: Final Cut","slug":"example-quest-final-cut","game_type":%s,"parent_game":10%s}`
+	for _, tc := range []struct {
+		name, kind, extra string
+		want              int64
+	}{
+		{"expanded", "10", "", 10},
+		{"expanded enum object", `{"id":10}`, "", 10},
+		{"version parent wins", "10", `,"version_parent":{"id":20}`, 20},
+		{"remake stays", "8", "", 32},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake(t)
+			row := fmt.Sprintf(game, tc.kind, tc.extra)
+			f.apiHandler = func(w http.ResponseWriter, endpoint, body string) {
+				if endpoint == "games" {
+					fmt.Fprintf(w, "[%s]", row)
+					return
+				}
+				if !strings.Contains(body, "game.game_type") || !strings.Contains(body, "game.parent_game") {
+					t.Errorf("query lacks the edition fields: %s", body)
+				}
+				fmt.Fprintf(w, `[{"uid":"1","external_game_source":1,"game":%s}]`, row)
+			}
+			ref := ExternalRef{SourceSteam, "1"}
+			byID, err := f.client().LookupExternal(context.Background(), []ExternalRef{ref})
+			if err != nil {
+				t.Fatal(err)
+			}
+			byTitle := lookupTitles(t, f, false, "Example Quest: Final Cut")["Example Quest: Final Cut"]
+			if byID[ref] != tc.want || byTitle != tc.want {
+				t.Fatalf("by id %d, by title %d; want %d", byID[ref], byTitle, tc.want)
+			}
+		})
+	}
+}
+
+// editionNormalize also drops the packaging editions and reads the Roman
+// numerals the cases below use, as matching.Normalize does.
+func editionNormalize(s string) string {
+	s = testNormalize(s)
+	for _, e := range []string{" complete edition", " platinum edition", " game of the year edition"} {
+		s = strings.TrimSuffix(s, e)
+	}
+	return strings.TrimSpace(strings.ReplaceAll(s+" ", " vi ", " 6 "))
+}
+
+func TestLookupByTitlesEditions(t *testing.T) {
+	for _, tc := range []struct {
+		title, slug, name, search, row string
+	}{
+		{
+			"The Witcher 3: Wild Hunt - Complete Edition", "the-witcher-3-wild-hunt", "the witcher 3: wild hunt",
+			"The Witcher 3: Wild Hunt", `[{"id":7,"name":"The Witcher 3: Wild Hunt","slug":"the-witcher-3-wild-hunt"}]`,
+		},
+		{
+			"Sid Meier's Civilization VI: Platinum Edition", "sid-meier-s-civilization-vi", "sid meier's civilization vi",
+			"Sid Meier's Civilization VI", `[{"id":7,"name":"Sid Meier's Civilization VI","slug":"sid-meier-s-civilization-vi"}]`,
+		},
+		{
+			"An Example (2019) (Game of the Year Edition)", "an-example-2019", "an example (2019)",
+			"An Example (2019)", `[{"id":7,"name":"An Example (2019)","slug":"an-example-2019"}]`,
+		},
+	} {
+		t.Run(tc.title, func(t *testing.T) {
+			lookup := func(f *fakeIGDB, search bool) int64 {
+				t.Helper()
+				got, err := f.client().LookupByTitles(context.Background(), []string{tc.title}, editionNormalize, search)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return got[tc.title]
+			}
+			f := newFake(t)
+			f.apiHandler = func(w http.ResponseWriter, _, body string) {
+				if strings.Contains(body, Quote(tc.slug)) && strings.Contains(body, "name ~ "+Quote(tc.name)) {
+					fmt.Fprint(w, tc.row)
+					return
+				}
+				t.Errorf("query lacks the base game: %s", body)
+				fmt.Fprint(w, `[]`)
+			}
+			if id := lookup(f, false); id != 7 {
+				t.Fatalf("batch id = %d, want 7", id)
+			}
+
+			// The store's spelling finds nothing, the base game does.
+			f = newFake(t)
+			f.apiHandler = func(w http.ResponseWriter, _, body string) {
+				if strings.HasPrefix(body, "search "+Quote(tc.search)+";") {
+					fmt.Fprint(w, tc.row)
+					return
+				}
+				fmt.Fprint(w, `[]`)
+			}
+			if id := lookup(f, true); id != 7 || f.requestCount() != 3 {
+				t.Fatalf("search id = %d after %d requests, want 7 after 3", id, f.requestCount())
+			}
+		})
+	}
+}
+
+// Editions ask for more slugs and names per title; no request may exceed the
+// clause limits.
+func TestLookupByTitlesEditionBatchLimits(t *testing.T) {
+	f := newFake(t)
+	var titles []string
+	for i := range 60 {
+		titles = append(titles, fmt.Sprintf("The Maker's Game %d VI: Platinum Edition", i))
+	}
+	if _, err := f.client().LookupByTitles(context.Background(), titles, editionNormalize, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range f.bodies {
+		list, _, _ := strings.Cut(strings.SplitN(b, "slug = (", 2)[1], ")")
+		if n := strings.Count(list, ",") + 1; n > slugBatch {
+			t.Errorf("%d slugs in one request", n)
+		}
+		if n := strings.Count(b, "name ~ "); n > nameBatch {
+			t.Errorf("%d names in one request", n)
+		}
+	}
+}
+
+func TestLookupByTitlesKeepsResultsWhenASearchFails(t *testing.T) {
+	searches := 0
+	serve := func(fails func(body string) bool) *fakeIGDB {
+		f := newFake(t)
+		searches = 0
+		f.apiHandler = func(w http.ResponseWriter, _, body string) {
+			switch {
+			case !strings.HasPrefix(body, "search "):
+				fmt.Fprint(w, `[{"id":1,"name":"Known"}]`)
+			case fails(body):
+				searches++
+				fmt.Fprint(w, `{}`) // malformed: not retried
+			default:
+				searches++
+				fmt.Fprint(w, `[{"id":2,"name":"Found"}]`)
+			}
+		}
+		return f
+	}
+	lookup := func(f *fakeIGDB, titles ...string) (map[string]int64, *SearchError) {
+		t.Helper()
+		got, err := f.client().LookupByTitles(context.Background(), titles, testNormalize, true)
+		var se *SearchError
+		if !errors.As(err, &se) || !errors.Is(err, ErrUpstream) {
+			t.Fatalf("err = %v, want a SearchError wrapping ErrUpstream", err)
+		}
+		return got, se
+	}
+
+	got, se := lookup(serve(func(b string) bool { return strings.Contains(b, `"broken"`) }), "Known", "broken", "Found")
+	if got["Known"] != 1 || got["Found"] != 2 || !slices.Equal(se.Titles, []string{"broken"}) {
+		t.Fatalf("got %v, failed %v", got, se.Titles)
+	}
+
+	got, se = lookup(serve(func(string) bool { return true }), "Known", "a1", "a2", "a3", "a4", "a5")
+	if got["Known"] != 1 || !slices.Equal(se.Titles, []string{"a1", "a2", "a3", "a4", "a5"}) || searches != maxSearchFailures {
+		t.Fatalf("got %v, failed %v after %d searches", got, se.Titles, searches)
+	}
+}
+
+// An edition can hang off an expanded game, which itself stands for the base
+// game; both lookups must follow it all the way.
+func TestVersionParentThatIsExpandedResolvesToTheBaseGame(t *testing.T) {
+	for _, tc := range []struct {
+		name, parent string
+		want         int64
+	}{
+		{"first hop", `{"id":20,"game_type":10,"parent_game":1}`, 1},
+		{"first hop, enum object", `{"id":20,"game_type":{"id":10},"parent_game":1}`, 1},
+		{"second hop", `{"id":30,"game_type":0,"version_parent":{"id":20,"game_type":10,"parent_game":1}}`, 1},
+		{"remake parent stays", `{"id":20,"game_type":8,"parent_game":1}`, 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake(t)
+			row := `{"id":40,"name":"Example Quest: Royal Deluxe","game_type":0,"version_parent":` + tc.parent + `}`
+			f.apiHandler = func(w http.ResponseWriter, endpoint, body string) {
+				prefix := ""
+				if endpoint == "external_games" {
+					prefix = "game."
+				}
+				for _, field := range []string{
+					"version_parent.game_type", "version_parent.parent_game",
+					"version_parent.version_parent.game_type", "version_parent.version_parent.parent_game",
+				} {
+					if !strings.Contains(body, ","+prefix+field) {
+						t.Errorf("%s query lacks %s: %s", endpoint, field, body)
+					}
+				}
+				if endpoint == "external_games" {
+					row = `{"uid":"1","external_game_source":1,"game":` + row + `}`
+				}
+				fmt.Fprintf(w, "[%s]", row)
+			}
+			byTitle := lookupTitles(t, f, false, "Example Quest: Royal Deluxe")["Example Quest: Royal Deluxe"]
+			ref := ExternalRef{SourceSteam, "1"}
+			byID, err := f.client().LookupExternal(t.Context(), []ExternalRef{ref})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if byTitle != tc.want || byID[ref] != tc.want {
+				t.Fatalf("by title %d, by id %d; want %d", byTitle, byID[ref], tc.want)
+			}
+		})
+	}
+}
+
+// Titles that differ only by what the key drops are still different games when
+// IGDB has both spellings.
+func TestLookupByTitlesPrefersTheExactName(t *testing.T) {
+	f := newFake(t)
+	serveTitles(f, `[{"id":1,"name":"The Forest","platforms":[6]},{"id":2,"name":"Forest","platforms":[6]},
+		{"id":3,"name":"Prey","platforms":[6]},{"id":4,"name":"Prey","platforms":[6]},{"id":5,"name":"The Prey","platforms":[6]}]`, `[]`)
+	got := lookupTitles(t, f, true, "The Forest", "Forest™", "Prey")
+	if got["The Forest"] != 1 || got["Forest™"] != 2 || got["Prey"] != 0 {
+		t.Fatalf("got %v, want 1, 2 and no Prey", got)
+	}
+}
+
+func TestSearchFallsBackToTheKeyAfterTheBaseTitle(t *testing.T) {
+	const title = "The Witcher III: Wild Hunt - Complete Edition"
+	normalize := func(s string) string { return strings.Replace(editionNormalize(s), " iii ", " 3 ", 1) }
+	f := newFake(t)
+	f.apiHandler = func(w http.ResponseWriter, _, body string) {
+		if strings.HasPrefix(body, `search "witcher 3 wild hunt";`) {
+			fmt.Fprint(w, `[{"id":7,"name":"The Witcher 3: Wild Hunt"}]`)
+			return
+		}
+		fmt.Fprint(w, `[]`)
+	}
+	got, err := f.client().LookupByTitles(t.Context(), []string{title}, normalize, true)
+	if err != nil || got[title] != 7 {
+		t.Fatalf("got %v, %v; want 7", got, err)
+	}
+}

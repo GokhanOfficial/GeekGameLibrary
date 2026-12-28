@@ -175,6 +175,7 @@ func metadataParams(gameID int64, g igdb.Game, at int64) sqlc.MatchApplyIGDBMeta
 		IgdbCriticCount:     sql.NullInt64{Int64: int64(max(0, g.AggregatedRatingCount)), Valid: true},
 		IgdbHypes:           sql.NullInt64{Int64: int64(max(0, g.Hypes)), Valid: true},
 		IgdbAgeRatingsCount: sql.NullInt64{Int64: int64(max(0, g.AgeRatingsCount)), Valid: true},
+		IgdbSteamAppID:      textOrNull(g.SteamAppID),
 	}
 }
 

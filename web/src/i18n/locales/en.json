@@ -139,6 +139,7 @@
     "hide": "Hide this game from my groups",
     "hideHint": "People in your groups will not see that you own this game.",
     "hideDisabled": "You can only hide games you own.",
+    "hiddenFromGroup": "Hidden from your groups. You can unhide it in My library.",
     "close": "Close",
     "timeToBeat": {
       "title": "Time to beat",
@@ -482,6 +483,7 @@
     "already_member": "That person is already in this group.",
     "already_owner": "That person already owns this group.",
     "member_not_found": "That person is not a member of this group.",
+    "member_disabled": "That person's account is disabled, so they cannot own the group.",
     "owner_must_transfer": "Make another member the owner before you leave.",
     "invite_invalid": "This invite link is no longer valid. Ask for a new one.",
     "invite_max_uses_invalid": "Number of uses must be between 1 and 50.",
@@ -872,6 +874,12 @@
           "api_key": {
             "label": "SteamGridDB API key",
             "desc": "Optional key used to fetch high-quality horizontal game banners (920×430 / 460×215) before falling back to store artwork."
+          }
+        },
+        "giveaway": {
+          "sources": {
+            "label": "Free games sources",
+            "desc": "Where free-to-keep games come from, separated by commas: epic, amazon_luna, itad. Set on the server with GGL_GIVEAWAY_SOURCES."
           }
         },
         "itad": {

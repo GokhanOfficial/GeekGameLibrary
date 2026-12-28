@@ -61,6 +61,13 @@ func (c *Connector) CompleteLink(ctx context.Context, req stores.CompleteLinkReq
 	bad := func(why string) error {
 		return fmt.Errorf("steam sign-in rejected (%s): %w", why, stores.ErrInvalidInput)
 	}
+	// Every value checked below must be the one Steam validates, which a second
+	// copy of a parameter would leave open.
+	for k, vals := range q {
+		if strings.HasPrefix(k, "openid.") && len(vals) != 1 {
+			return stores.LinkedAccount{}, bad("duplicate parameter")
+		}
+	}
 	switch q.Get("openid.mode") {
 	case "id_res":
 	case "cancel":
@@ -191,8 +198,8 @@ func (c *Connector) checkNonce(nonce string) error {
 func (c *Connector) checkAuthentication(ctx context.Context, q url.Values) error {
 	form := url.Values{}
 	for k, vals := range q {
-		if strings.HasPrefix(k, "openid.") {
-			form[k] = vals
+		if strings.HasPrefix(k, "openid.") && len(vals) > 0 {
+			form.Set(k, vals[0]) // what q.Get returned to the checks
 		}
 	}
 	form.Set("openid.mode", "check_authentication")

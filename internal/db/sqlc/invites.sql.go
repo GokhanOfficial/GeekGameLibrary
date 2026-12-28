@@ -283,6 +283,25 @@ func (q *Queries) RevokeInvite(ctx context.Context, arg RevokeInviteParams) (int
 	return result.RowsAffected()
 }
 
+const revokeUserInstanceInvites = `-- name: RevokeUserInstanceInvites :execrows
+UPDATE invites SET revoked_at = COALESCE(revoked_at, ?1)
+WHERE created_by = ?2 AND kind = 'instance'
+`
+
+type RevokeUserInstanceInvitesParams struct {
+	RevokedAt sql.NullInt64
+	CreatedBy sql.NullInt64
+}
+
+// An admin who loses the role loses the instance invites made with it.
+func (q *Queries) RevokeUserInstanceInvites(ctx context.Context, arg RevokeUserInstanceInvitesParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, revokeUserInstanceInvites, arg.RevokedAt, arg.CreatedBy)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const revokeUserInvites = `-- name: RevokeUserInvites :execrows
 UPDATE invites SET revoked_at = COALESCE(revoked_at, ?) WHERE created_by = ?
 `

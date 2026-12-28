@@ -139,6 +139,7 @@
     "hide": "Bu oyunu gruplarımdan gizle",
     "hideHint": "Gruplarındaki kişiler bu oyunun sende olduğunu görmez.",
     "hideDisabled": "Yalnızca sende olan oyunları gizleyebilirsin.",
+    "hiddenFromGroup": "Oyun gruplarından gizlendi. Gizlemeyi Kütüphanem'den kaldırabilirsin.",
     "close": "Kapat",
     "timeToBeat": {
       "title": "Bitirme süresi",
@@ -482,6 +483,7 @@
     "already_member": "Bu kişi zaten bu grupta.",
     "already_owner": "Bu kişi zaten bu grubun sahibi.",
     "member_not_found": "Bu kişi bu grubun üyesi değil.",
+    "member_disabled": "Bu kişinin hesabı devre dışı olduğu için grubun sahibi olamaz.",
     "owner_must_transfer": "Ayrılmadan önce başka bir üyeyi grup sahibi yap.",
     "invite_invalid": "Bu davet bağlantısı artık geçerli değil. Yeni bir davet iste.",
     "invite_max_uses_invalid": "Kullanım sayısı 1 ile 50 arasında olmalı.",
@@ -872,6 +874,12 @@
           "api_key": {
             "label": "SteamGridDB API anahtarı",
             "desc": "Yüksek kaliteli yatay oyun banner'ları (920×430 / 460×215) çekmek için kullanılan isteğe bağlı anahtar."
+          }
+        },
+        "giveaway": {
+          "sources": {
+            "label": "Ücretsiz oyun kaynakları",
+            "desc": "Kalıcı olarak ücretsiz verilen oyunların alındığı, virgülle ayrılmış kaynaklar: epic, amazon_luna, itad. Sunucuda GGL_GIVEAWAY_SOURCES ile tanımlanır."
           }
         },
         "itad": {

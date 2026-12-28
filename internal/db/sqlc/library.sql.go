@@ -82,7 +82,7 @@ func (q *Queries) LibGameIndex(ctx context.Context, arg LibGameIndexParams) ([]L
 }
 
 const libGamesByIDs = `-- name: LibGamesByIDs :many
-SELECT id, title, sort_title, normalized_title, igdb_id, summary, genres, release_date, cover_url, hero_url, metadata_source, metadata_updated_at, created_at, hero_source, sgdb_checked_at, igdb_normalized_title, igdb_rating_count, igdb_critic_count, igdb_hypes, igdb_age_ratings_count, ttb_hastily_s, ttb_normally_s, ttb_completely_s, ttb_count, ttb_checked_at FROM games WHERE id IN (/*SLICE:ids*/?)
+SELECT id, title, sort_title, normalized_title, igdb_id, summary, genres, release_date, cover_url, hero_url, metadata_source, metadata_updated_at, created_at, hero_source, sgdb_checked_at, igdb_normalized_title, igdb_rating_count, igdb_critic_count, igdb_hypes, igdb_age_ratings_count, ttb_hastily_s, ttb_normally_s, ttb_completely_s, ttb_count, ttb_checked_at, igdb_steam_app_id FROM games WHERE id IN (/*SLICE:ids*/?)
 `
 
 func (q *Queries) LibGamesByIDs(ctx context.Context, ids []int64) ([]Game, error) {
@@ -130,6 +130,7 @@ func (q *Queries) LibGamesByIDs(ctx context.Context, ids []int64) ([]Game, error
 			&i.TtbCompletelyS,
 			&i.TtbCount,
 			&i.TtbCheckedAt,
+			&i.IgdbSteamAppID,
 		); err != nil {
 			return nil, err
 		}
@@ -145,7 +146,7 @@ func (q *Queries) LibGamesByIDs(ctx context.Context, ids []int64) ([]Game, error
 }
 
 const libGetGame = `-- name: LibGetGame :one
-SELECT id, title, sort_title, normalized_title, igdb_id, summary, genres, release_date, cover_url, hero_url, metadata_source, metadata_updated_at, created_at, hero_source, sgdb_checked_at, igdb_normalized_title, igdb_rating_count, igdb_critic_count, igdb_hypes, igdb_age_ratings_count, ttb_hastily_s, ttb_normally_s, ttb_completely_s, ttb_count, ttb_checked_at FROM games WHERE id = ?
+SELECT id, title, sort_title, normalized_title, igdb_id, summary, genres, release_date, cover_url, hero_url, metadata_source, metadata_updated_at, created_at, hero_source, sgdb_checked_at, igdb_normalized_title, igdb_rating_count, igdb_critic_count, igdb_hypes, igdb_age_ratings_count, ttb_hastily_s, ttb_normally_s, ttb_completely_s, ttb_count, ttb_checked_at, igdb_steam_app_id FROM games WHERE id = ?
 `
 
 func (q *Queries) LibGetGame(ctx context.Context, id int64) (Game, error) {
@@ -177,6 +178,7 @@ func (q *Queries) LibGetGame(ctx context.Context, id int64) (Game, error) {
 		&i.TtbCompletelyS,
 		&i.TtbCount,
 		&i.TtbCheckedAt,
+		&i.IgdbSteamAppID,
 	)
 	return i, err
 }

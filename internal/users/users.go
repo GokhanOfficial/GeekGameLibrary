@@ -161,8 +161,9 @@ func (s *Service) Patch(ctx context.Context, actorID, targetID int64, in PatchIn
 }
 
 // Delete removes a user and, through foreign keys, their store
-// accounts, credentials and ownerships. Groups they own pass to the
-// longest-standing other member or are deleted when nobody else is in them.
+// accounts, credentials and ownerships, then the products and games nobody
+// else owns. Groups they own pass to the longest-standing other member or are
+// deleted when nobody else is in them.
 // Before the rows go, the stores are told to forget the user's linked
 // accounts (best effort), because the credentials needed for that are
 // deleted with them.
@@ -186,6 +187,12 @@ func (s *Service) Delete(ctx context.Context, actorID, targetID int64) error {
 		}
 		if _, err := q.DeleteUser(ctx, targetID); err != nil {
 			return fmt.Errorf("users: delete: %w", err)
+		}
+		if _, err := q.SyncDeleteOrphanProducts(ctx); err != nil {
+			return fmt.Errorf("users: delete orphan products: %w", err)
+		}
+		if _, err := q.SyncDeleteOrphanGames(ctx); err != nil {
+			return fmt.Errorf("users: delete orphan games: %w", err)
 		}
 		return nil
 	})

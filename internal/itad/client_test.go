@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -93,5 +94,32 @@ func TestRefusesCrossOriginRedirect(t *testing.T) {
 	_, err := c.Giveaways(t.Context())
 	if err == nil || received.Load() || bytes.Contains([]byte(err.Error()), []byte(key)) {
 		t.Fatalf("redirect was accepted or error contained credentials")
+	}
+}
+
+func TestRetryAfterIsCapped(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for raw, want := range map[string]time.Duration{
+		"7": 7 * time.Second, "86400": time.Minute, "18446744073709551615": time.Minute,
+		now.Add(20 * time.Second).Format(http.TimeFormat): 20 * time.Second,
+		now.AddDate(50, 0, 0).Format(http.TimeFormat):     time.Minute,
+		now.Add(-time.Hour).Format(http.TimeFormat):       0,
+		"": 5 * time.Second, "soon": 5 * time.Second,
+	} {
+		if got := retryAfter(raw, now); got != want {
+			t.Errorf("retryAfter(%q) = %s, want %s", raw, got, want)
+		}
+	}
+}
+
+func TestRepeatedRateLimitIsReported(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "0")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+	c := New(Options{APIKey: rand.Text(), APIBase: server.URL, Interval: time.Nanosecond})
+	if _, err := c.Giveaways(t.Context()); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("err = %v, want ErrRateLimited", err)
 	}
 }
