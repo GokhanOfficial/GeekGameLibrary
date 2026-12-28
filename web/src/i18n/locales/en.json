@@ -139,6 +139,7 @@
     "hide": "Hide this game from my groups",
     "hideHint": "People in your groups will not see that you own this game.",
     "hideDisabled": "You can only hide games you own.",
+    "hiddenFromGroup": "Hidden from your groups. You can unhide it in My library.",
     "close": "Close",
     "timeToBeat": {
       "title": "Time to beat",

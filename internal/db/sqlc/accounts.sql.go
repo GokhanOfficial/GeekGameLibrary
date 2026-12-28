@@ -271,7 +271,9 @@ func (q *Queries) AcctRelink(ctx context.Context, arg AcctRelinkParams) error {
 }
 
 const acctScheduleNow = `-- name: AcctScheduleNow :exec
-UPDATE store_accounts SET next_sync_at = ? WHERE id = ?
+UPDATE store_accounts
+SET status = 'ok', status_code = NULL, last_error = NULL, next_sync_at = ?
+WHERE id = ?
 `
 
 type AcctScheduleNowParams struct {
@@ -279,7 +281,8 @@ type AcctScheduleNowParams struct {
 	ID         int64
 }
 
-// Makes an account due immediately (new link, new API key).
+// Makes an account due immediately after its credentials changed. Clears any
+// failure state like AcctRelink: the scheduler skips needs_reauth accounts.
 func (q *Queries) AcctScheduleNow(ctx context.Context, arg AcctScheduleNowParams) error {
 	_, err := q.db.ExecContext(ctx, acctScheduleNow, arg.NextSyncAt, arg.ID)
 	return err

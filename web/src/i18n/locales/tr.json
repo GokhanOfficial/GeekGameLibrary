@@ -139,6 +139,7 @@
     "hide": "Bu oyunu gruplarımdan gizle",
     "hideHint": "Gruplarındaki kişiler bu oyunun sende olduğunu görmez.",
     "hideDisabled": "Yalnızca sende olan oyunları gizleyebilirsin.",
+    "hiddenFromGroup": "Oyun gruplarından gizlendi. Gizlemeyi Kütüphanem'den kaldırabilirsin.",
     "close": "Kapat",
     "timeToBeat": {
       "title": "Bitirme süresi",

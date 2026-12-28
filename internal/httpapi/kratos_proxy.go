@@ -173,8 +173,9 @@ func readJSONBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 // all). '#' cannot occur in a username.
 //
 // Kratos ignores the case of keys and lets the last copy win, so another
-// spelling or a repeated key could name a user the limiter does not see. Such a
-// body, like one that is not a single JSON object, is refused (false).
+// spelling, a repeated key or both names at once could name a user the limiter
+// does not see. Such a body, like one that is not a single JSON object, is
+// refused (false).
 func loginLimitName(body []byte) (string, bool) {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
@@ -205,6 +206,11 @@ func loginLimitName(body []byte) (string, bool) {
 		return "", false
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return "", false
+	}
+	_, current := in["identifier"]
+	_, older := in["password_identifier"]
+	if current && older {
 		return "", false
 	}
 	if in["method"] == "password" {

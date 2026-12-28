@@ -204,8 +204,10 @@ func TestLoginLimitName(t *testing.T) {
 	}{
 		{`{"method":"password","identifier":"alice","password":"x"}`, "alice", true},
 		{`{"method":"password","password_identifier":"alice"}`, "alice", true},
-		{`{"method":"password","identifier":"","password_identifier":"alice"}`, "alice", true},
-		{`{"method":"password","identifier":"alice","password_identifier":"bob"}`, "alice", true},
+		{`{"method":"password","identifier":"","password_identifier":"alice"}`, "", false},
+		{`{"method":"password","identifier":"alice","password_identifier":"bob"}`, "", false},
+		{`{"password_identifier":"alice","identifier":"alice","method":"password"}`, "", false},
+		{`{"method":"password","identifier":null,"password_identifier":"alice"}`, "", false},
 		{`{"method":"password"}`, "#other", true},
 		{`{"method":"password","identifier":7}`, "#other", true},
 		{`{"method":"totp","identifier":"alice"}`, "#other", true},
@@ -234,6 +236,10 @@ func TestKratosProxyLimitsEverySpellingOfTheUser(t *testing.T) {
 	st, body, _ := c.call("POST", path, `{"method":"password","IDENTIFIER":"admin","password_identifier":"decoy","password":"x"}`)
 	if st != 400 || errCode(body) != "invalid_json" {
 		t.Fatalf("other spelling = %d %v", st, body)
+	}
+	st, body, _ = c.call("POST", path, `{"method":"password","identifier":"decoy","password_identifier":"admin","password":"x"}`)
+	if st != 400 || errCode(body) != "invalid_json" {
+		t.Fatalf("both names = %d %v", st, body)
 	}
 	last := 0
 	for i := range 8 {

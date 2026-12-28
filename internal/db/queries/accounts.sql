@@ -36,9 +36,12 @@ SET manual_sync_after = sqlc.arg(cooldown_end)
 WHERE id = sqlc.arg(id) AND user_id = sqlc.arg(user_id)
   AND (manual_sync_after IS NULL OR manual_sync_after <= sqlc.arg(now));
 
--- Makes an account due immediately (new link, new API key).
+-- Makes an account due immediately after its credentials changed. Clears any
+-- failure state like AcctRelink: the scheduler skips needs_reauth accounts.
 -- name: AcctScheduleNow :exec
-UPDATE store_accounts SET next_sync_at = ? WHERE id = ?;
+UPDATE store_accounts
+SET status = 'ok', status_code = NULL, last_error = NULL, next_sync_at = ?
+WHERE id = ?;
 
 -- name: AcctAdminList :many
 SELECT a.id, a.user_id, u.username, u.display_name AS user_display_name, a.store,

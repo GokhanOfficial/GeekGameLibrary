@@ -261,14 +261,15 @@ func (s *Service) finishLink(ctx context.Context, userID int64, store stores.Sto
 			}
 			accountID = existing.ID
 			// Steam credentials hold only the user's own API key, which a
-			// re-link must not drop while it can still be read.
+			// re-link must not drop while it can still be read, unless Steam
+			// rejected it: the next sync would only fail with it again.
 			keep := false
 			if store == stores.Steam {
 				blob, err := s.steamCredentials(ctx, q, accountID)
 				if err != nil {
 					return err
 				}
-				keep = blob != nil
+				keep = blob != nil && existing.StatusCode.String != syncsvc.CodeNeedsReauth
 			}
 			if !keep {
 				if err := s.sync.PersistCredentials(ctx, q, accountID, la.Credentials, la.CredentialsExpireAt); err != nil {
@@ -509,20 +510,32 @@ func (s *Service) steamCredentials(ctx context.Context, q *sqlc.Queries, id int6
 	return nil, fmt.Errorf("accounts: open credentials: %w", err)
 }
 
+// rewriteSteamKey stores the key (or removes it when empty) and clears the
+// account's failure state in one transaction, then syncs right away: the change
+// may fix a rejected key or a private-profile warning.
 func (s *Service) rewriteSteamKey(ctx context.Context, acct sqlc.StoreAccount, key string) error {
-	blob, err := s.steamCredentials(ctx, s.q, acct.ID)
+	err := db.InTx(ctx, s.db, func(q *sqlc.Queries) error {
+		blob, err := s.steamCredentials(ctx, q, acct.ID)
+		if err != nil {
+			return err
+		}
+		blob, err = steam.WithAPIKey(blob, key)
+		if err != nil {
+			return err
+		}
+		if err := s.sync.PersistCredentials(ctx, q, acct.ID, blob, time.Time{}); err != nil {
+			return fmt.Errorf("accounts: store credentials: %w", err)
+		}
+		if err := q.AcctScheduleNow(ctx, sqlc.AcctScheduleNowParams{NextSyncAt: s.now().Unix(), ID: acct.ID}); err != nil {
+			return fmt.Errorf("accounts: schedule sync: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	blob, err = steam.WithAPIKey(blob, key)
-	if err != nil {
-		return err
-	}
-	if err := s.sync.PersistCredentials(ctx, s.q, acct.ID, blob, time.Time{}); err != nil {
-		return fmt.Errorf("accounts: store credentials: %w", err)
-	}
-	// The new key may fix a private-profile warning: sync right away.
-	return s.sync.ScheduleNow(ctx, acct.ID)
+	s.sync.NotifyCredentialsChanged(acct.ID)
+	return nil
 }
 
 // AdminAccount is one row of the admin sync overview.

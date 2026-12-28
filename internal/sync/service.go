@@ -252,7 +252,7 @@ func (s *Service) Enqueue(accountID int64) bool {
 // NotifyCredentialsChanged starts a run after the account's credentials were
 // replaced (a new link, a re-link or a new API key). A run already in progress
 // used the old ones: its result is dropped and another run follows it. Call it
-// after the new credentials are committed.
+// after the new credentials are committed. It does not use the manual cooldown.
 func (s *Service) NotifyCredentialsChanged(accountID int64) {
 	s.mu.Lock()
 	s.gen[accountID]++
@@ -345,16 +345,6 @@ func (s *Service) RequestManual(ctx context.Context, userID, accountID int64) er
 	}
 	started = true
 	s.start(accountID)
-	return nil
-}
-
-// ScheduleNow makes the account due immediately and starts a run after its
-// credentials changed. It does not use the manual cooldown.
-func (s *Service) ScheduleNow(ctx context.Context, accountID int64) error {
-	if err := s.q.AcctScheduleNow(ctx, sqlc.AcctScheduleNowParams{NextSyncAt: s.now().Unix(), ID: accountID}); err != nil {
-		return fmt.Errorf("sync: schedule: %w", err)
-	}
-	s.NotifyCredentialsChanged(accountID)
 	return nil
 }
 

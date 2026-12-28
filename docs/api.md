@@ -37,7 +37,7 @@ The browser talks to Kratos itself, at `kratosPublicUrl`, with [browser flows](h
 | POST | `/self-service/login`, `/self-service/settings` (JSON, up to 64 KB) |
 | GET, DELETE | `/sessions`; also `GET /sessions/whoami` and `DELETE /sessions/{id}` |
 
-Failed logins there count against the login rate limit (`429 rate_limited` with `Retry-After`). A login body that repeats `method`, `identifier` or `password_identifier`, or spells them in another case, is refused with `400 invalid_json`. Errors of the proxy itself use this API's error shape; everything else is Kratos's own.
+Failed logins there count against the login rate limit (`429 rate_limited` with `Retry-After`). A login body that repeats `method`, `identifier` or `password_identifier`, spells them in another case, or has both `identifier` and `password_identifier`, is refused with `400 invalid_json`. Errors of the proxy itself use this API's error shape; everything else is Kratos's own.
 
 ## Libraries and games
 
