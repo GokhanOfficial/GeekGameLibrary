@@ -60,6 +60,14 @@ UPDATE store_credentials
 SET ciphertext = ?, key_version = ?, expires_at = ?, updated_at = ?
 WHERE account_id = ?;
 
+-- Stores credentials a store rotated during a sync. No row changes when they
+-- were replaced since the sync read them (a re-link): the new ones win.
+-- name: CredRotate :execrows
+UPDATE store_credentials
+SET ciphertext = sqlc.arg(ciphertext), key_version = sqlc.arg(key_version),
+    expires_at = sqlc.arg(expires_at), updated_at = sqlc.arg(updated_at)
+WHERE account_id = sqlc.arg(account_id) AND ciphertext = sqlc.arg(previous);
+
 -- name: PendingInsert :one
 INSERT INTO pending_auth (token_hash, user_id, store, expires_at, created_at)
 VALUES (?, ?, ?, ?, ?)

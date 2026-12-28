@@ -311,3 +311,49 @@ func TestSearchGames(t *testing.T) {
 		t.Fatalf("limit ignored: %d", len(lim))
 	}
 }
+
+// A user who hid a game must keep hiding their copy when automation or the
+// admin takes only that copy out of the game.
+func TestPartialMovesKeepHiddenGames(t *testing.T) {
+	for name, move := range map[string]func(h *harness, p int64){
+		"split": func(h *harness, p int64) {
+			if _, err := h.svc.Split(h.t.Context(), p); err != nil {
+				h.t.Fatal(err)
+			}
+		},
+		"igdb": func(h *harness, p int64) {
+			h.fake.ids[steamRef("1")] = 99
+			h.exec(`UPDATE store_products SET igdb_checked_at = NULL WHERE id = ?`, p)
+			h.backfill()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			game := h.newGame("Shared", 77, "")
+			mine, other := h.steam("1", "Shared"), h.gog("2", "Shared")
+			h.fake.ids[gogRef("2")] = 77
+			alice, bob, carol := h.user("alice"), h.user("bob"), h.user("carol")
+			for user, product := range map[int64]int64{alice: mine, bob: other, carol: mine} {
+				h.place(product, game, "igdb")
+				h.exec(`INSERT INTO store_accounts (user_id, store, external_id, display_name, next_sync_at, created_at)
+					VALUES (?, 'steam', ?, 'x', 0, 0)`, user, user)
+				h.exec(`INSERT INTO ownerships (account_id, product_id, first_seen_at, last_seen_at)
+					SELECT id, ?, 1, 1 FROM store_accounts WHERE user_id = ?`, product, user)
+			}
+			h.hide(alice, game)
+			h.hide(bob, game)
+
+			move(h, mine)
+			moved, _, _ := h.gameOf(mine)
+			if stay, _, _ := h.gameOf(other); moved == game || stay != game {
+				t.Fatalf("products in games %d and %d, want only the first to leave %d", moved, stay, game)
+			}
+			if !h.hiddenBy(alice, moved) || !h.hiddenBy(alice, game) || !h.hiddenBy(bob, game) {
+				t.Error("a hidden-game row was lost")
+			}
+			if h.hiddenBy(bob, moved) || h.hiddenBy(carol, moved) {
+				t.Error("the new game is hidden for a user who does not own the copy or did not hide it")
+			}
+		})
+	}
+}

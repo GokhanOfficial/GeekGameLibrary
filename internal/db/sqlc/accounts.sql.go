@@ -355,6 +355,39 @@ func (q *Queries) CredInsert(ctx context.Context, arg CredInsertParams) error {
 	return err
 }
 
+const credRotate = `-- name: CredRotate :execrows
+UPDATE store_credentials
+SET ciphertext = ?1, key_version = ?2,
+    expires_at = ?3, updated_at = ?4
+WHERE account_id = ?5 AND ciphertext = ?6
+`
+
+type CredRotateParams struct {
+	Ciphertext []byte
+	KeyVersion int64
+	ExpiresAt  sql.NullInt64
+	UpdatedAt  int64
+	AccountID  int64
+	Previous   []byte
+}
+
+// Stores credentials a store rotated during a sync. No row changes when they
+// were replaced since the sync read them (a re-link): the new ones win.
+func (q *Queries) CredRotate(ctx context.Context, arg CredRotateParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, credRotate,
+		arg.Ciphertext,
+		arg.KeyVersion,
+		arg.ExpiresAt,
+		arg.UpdatedAt,
+		arg.AccountID,
+		arg.Previous,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const credUpdate = `-- name: CredUpdate :execrows
 UPDATE store_credentials
 SET ciphertext = ?, key_version = ?, expires_at = ?, updated_at = ?

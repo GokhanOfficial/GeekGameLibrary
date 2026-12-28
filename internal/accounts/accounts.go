@@ -261,8 +261,16 @@ func (s *Service) finishLink(ctx context.Context, userID int64, store stores.Sto
 			}
 			accountID = existing.ID
 			// Steam credentials hold only the user's own API key, which a
-			// re-link must not drop.
-			if store != stores.Steam {
+			// re-link must not drop while it can still be read.
+			keep := false
+			if store == stores.Steam {
+				blob, err := s.steamCredentials(ctx, q, accountID)
+				if err != nil {
+					return err
+				}
+				keep = blob != nil
+			}
+			if !keep {
 				if err := s.sync.PersistCredentials(ctx, q, accountID, la.Credentials, la.CredentialsExpireAt); err != nil {
 					return err
 				}
@@ -306,7 +314,7 @@ func (s *Service) finishLink(ctx context.Context, userID int64, store stores.Sto
 	if err != nil {
 		return View{}, err
 	}
-	s.sync.Enqueue(accountID)
+	s.sync.NotifyCredentialsChanged(accountID)
 	return s.view(ctx, userID, accountID)
 }
 
@@ -483,10 +491,28 @@ func (s *Service) steamAccount(ctx context.Context, userID, id int64) (sqlc.Stor
 	return acct, sc, nil
 }
 
+// steamCredentials returns a Steam account's stored credentials, or nil when
+// they can no longer be read (another master key, damaged data). At worst that
+// loses the user's own API key, so callers may start over.
+func (s *Service) steamCredentials(ctx context.Context, q *sqlc.Queries, id int64) ([]byte, error) {
+	blob, err := s.sync.OpenCredentials(ctx, q, id)
+	if err == nil {
+		_, err = steam.WithAPIKey(blob, "")
+	}
+	switch {
+	case err == nil:
+		return blob, nil
+	case errors.Is(err, crypto.ErrDecrypt), errors.Is(err, stores.ErrNeedsReauth): // the latter: not a credentials document
+		s.log.WarnContext(ctx, "accounts: replacing unreadable Steam credentials", "account", id)
+		return nil, nil
+	}
+	return nil, fmt.Errorf("accounts: open credentials: %w", err)
+}
+
 func (s *Service) rewriteSteamKey(ctx context.Context, acct sqlc.StoreAccount, key string) error {
-	blob, err := s.sync.OpenCredentials(ctx, s.q, acct.ID)
+	blob, err := s.steamCredentials(ctx, s.q, acct.ID)
 	if err != nil {
-		return fmt.Errorf("accounts: open credentials: %w", err)
+		return err
 	}
 	blob, err = steam.WithAPIKey(blob, key)
 	if err != nil {

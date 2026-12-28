@@ -24,8 +24,15 @@ SET summary                = COALESCE(?1, summary),
     igdb_rating_count      = ?8,
     igdb_critic_count      = ?9,
     igdb_hypes             = ?10,
-    igdb_age_ratings_count = ?11
-WHERE id = ?12 AND igdb_id IS NOT NULL
+    igdb_age_ratings_count = ?11,
+    igdb_steam_app_id      = COALESCE(?12, igdb_steam_app_id),
+    sgdb_checked_at        = CASE
+        WHEN ?12 IS NOT NULL AND games.igdb_steam_app_id IS NULL AND hero_source != 'steamgriddb'
+             AND NOT EXISTS (SELECT 1 FROM store_products p WHERE p.game_id = games.id AND p.store = 'steam')
+        THEN NULL
+        ELSE sgdb_checked_at
+    END
+WHERE games.id = ?13 AND games.igdb_id IS NOT NULL
 `
 
 type MatchApplyIGDBMetadataParams struct {
@@ -40,12 +47,14 @@ type MatchApplyIGDBMetadataParams struct {
 	IgdbCriticCount     sql.NullInt64
 	IgdbHypes           sql.NullInt64
 	IgdbAgeRatingsCount sql.NullInt64
+	IgdbSteamAppID      sql.NullString
 	ID                  int64
 }
 
 // IGDB values replace store summary/genres/release_date/cover, but never
 // overwrite an existing hero banner: hero priority is SteamGridDB > store >
-// IGDB landscape fallback (D15).
+// IGDB landscape fallback (D15). A game that gains its first Steam AppID here is
+// looked up at SteamGridDB again, now by AppID.
 func (q *Queries) MatchApplyIGDBMetadata(ctx context.Context, arg MatchApplyIGDBMetadataParams) error {
 	_, err := q.db.ExecContext(ctx, matchApplyIGDBMetadata,
 		arg.Summary,
@@ -59,6 +68,7 @@ func (q *Queries) MatchApplyIGDBMetadata(ctx context.Context, arg MatchApplyIGDB
 		arg.IgdbCriticCount,
 		arg.IgdbHypes,
 		arg.IgdbAgeRatingsCount,
+		arg.IgdbSteamAppID,
 		arg.ID,
 	)
 	return err
@@ -158,6 +168,28 @@ type MatchCopyHiddenParams struct {
 // Hidden-game rows follow their game when it is absorbed into another.
 func (q *Queries) MatchCopyHidden(ctx context.Context, arg MatchCopyHiddenParams) error {
 	_, err := q.db.ExecContext(ctx, matchCopyHidden, arg.TargetID, arg.SourceID)
+	return err
+}
+
+const matchCopyProductOwnerHidden = `-- name: MatchCopyProductOwnerHidden :exec
+INSERT OR IGNORE INTO hidden_games (user_id, game_id, created_at)
+SELECT h.user_id, ?1, h.created_at
+FROM hidden_games h
+WHERE h.game_id = ?2
+  AND EXISTS (SELECT 1 FROM ownerships o JOIN store_accounts a ON a.id = o.account_id
+              WHERE o.product_id = ?3 AND a.user_id = h.user_id)
+`
+
+type MatchCopyProductOwnerHiddenParams struct {
+	TargetID  int64
+	SourceID  int64
+	ProductID int64
+}
+
+// The same for one product that leaves its game while others stay: only users
+// who own that product hide its new game.
+func (q *Queries) MatchCopyProductOwnerHidden(ctx context.Context, arg MatchCopyProductOwnerHiddenParams) error {
+	_, err := q.db.ExecContext(ctx, matchCopyProductOwnerHidden, arg.TargetID, arg.SourceID, arg.ProductID)
 	return err
 }
 
@@ -271,7 +303,7 @@ func (q *Queries) MatchFindGameByTitle(ctx context.Context, title string) (int64
 }
 
 const matchGameByIGDB = `-- name: MatchGameByIGDB :one
-SELECT id, title, sort_title, normalized_title, igdb_id, summary, genres, release_date, cover_url, hero_url, metadata_source, metadata_updated_at, created_at, hero_source, sgdb_checked_at, igdb_normalized_title, igdb_rating_count, igdb_critic_count, igdb_hypes, igdb_age_ratings_count, ttb_hastily_s, ttb_normally_s, ttb_completely_s, ttb_count, ttb_checked_at FROM games WHERE igdb_id = ?
+SELECT id, title, sort_title, normalized_title, igdb_id, summary, genres, release_date, cover_url, hero_url, metadata_source, metadata_updated_at, created_at, hero_source, sgdb_checked_at, igdb_normalized_title, igdb_rating_count, igdb_critic_count, igdb_hypes, igdb_age_ratings_count, ttb_hastily_s, ttb_normally_s, ttb_completely_s, ttb_count, ttb_checked_at, igdb_steam_app_id FROM games WHERE igdb_id = ?
 `
 
 func (q *Queries) MatchGameByIGDB(ctx context.Context, igdbID sql.NullInt64) (Game, error) {
@@ -303,6 +335,7 @@ func (q *Queries) MatchGameByIGDB(ctx context.Context, igdbID sql.NullInt64) (Ga
 		&i.TtbCompletelyS,
 		&i.TtbCount,
 		&i.TtbCheckedAt,
+		&i.IgdbSteamAppID,
 	)
 	return i, err
 }
@@ -319,7 +352,7 @@ func (q *Queries) MatchGameProductCount(ctx context.Context, gameID sql.NullInt6
 }
 
 const matchGetGame = `-- name: MatchGetGame :one
-SELECT id, title, sort_title, normalized_title, igdb_id, summary, genres, release_date, cover_url, hero_url, metadata_source, metadata_updated_at, created_at, hero_source, sgdb_checked_at, igdb_normalized_title, igdb_rating_count, igdb_critic_count, igdb_hypes, igdb_age_ratings_count, ttb_hastily_s, ttb_normally_s, ttb_completely_s, ttb_count, ttb_checked_at FROM games WHERE id = ?
+SELECT id, title, sort_title, normalized_title, igdb_id, summary, genres, release_date, cover_url, hero_url, metadata_source, metadata_updated_at, created_at, hero_source, sgdb_checked_at, igdb_normalized_title, igdb_rating_count, igdb_critic_count, igdb_hypes, igdb_age_ratings_count, ttb_hastily_s, ttb_normally_s, ttb_completely_s, ttb_count, ttb_checked_at, igdb_steam_app_id FROM games WHERE id = ?
 `
 
 func (q *Queries) MatchGetGame(ctx context.Context, id int64) (Game, error) {
@@ -351,6 +384,7 @@ func (q *Queries) MatchGetGame(ctx context.Context, id int64) (Game, error) {
 		&i.TtbCompletelyS,
 		&i.TtbCount,
 		&i.TtbCheckedAt,
+		&i.IgdbSteamAppID,
 	)
 	return i, err
 }
@@ -470,7 +504,7 @@ const matchListGamesNeedingBanners = `-- name: MatchListGamesNeedingBanners :man
 SELECT g.id, g.title,
        CAST(COALESCE((SELECT sp.store_product_id FROM store_products sp
                       WHERE sp.game_id = g.id AND sp.store = 'steam'
-                      ORDER BY sp.id LIMIT 1), '') AS TEXT) AS steam_app_id
+                      ORDER BY sp.id LIMIT 1), g.igdb_steam_app_id, '') AS TEXT) AS steam_app_id
 FROM games g
 WHERE g.sgdb_checked_at IS NULL OR g.sgdb_checked_at < ?
 ORDER BY g.sgdb_checked_at, g.id
@@ -489,8 +523,8 @@ type MatchListGamesNeedingBannersRow struct {
 }
 
 // SteamGridDB banner queue: games never checked or due for a periodic refresh.
-// Includes the linked Steam product id (when any) so SteamGridDB can be queried
-// directly by Steam AppID without a title search.
+// Includes the linked Steam product id, else the AppID IGDB lists, so
+// SteamGridDB can be queried directly by Steam AppID without a title search.
 func (q *Queries) MatchListGamesNeedingBanners(ctx context.Context, arg MatchListGamesNeedingBannersParams) ([]MatchListGamesNeedingBannersRow, error) {
 	rows, err := q.db.QueryContext(ctx, matchListGamesNeedingBanners, arg.SgdbCheckedAt, arg.Limit)
 	if err != nil {

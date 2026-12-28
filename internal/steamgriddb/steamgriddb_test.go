@@ -283,3 +283,43 @@ func TestBannerByTitleNormalizesAndRejectsHomonyms(t *testing.T) {
 		})
 	}
 }
+
+func TestBannerByTitleRetriesWithTheNormalizedTitle(t *testing.T) {
+	const banner = "https://cdn2.steamgriddb.com/grid/7.png"
+	normalize := func(s string) string { return strings.TrimSuffix(strings.ToLower(s), " ultimate edition") }
+	for _, tc := range []struct {
+		name, title, first string
+		status             int
+		want               string
+		searches           []string
+	}{
+		{"no result", "Control Ultimate Edition", `{"success":true,"data":[]}`, 200, banner, []string{"Control Ultimate Edition", "control"}},
+		{"not found", "Control Ultimate Edition", `{"success":false}`, 404, banner, []string{"Control Ultimate Edition", "control"}},
+		{"ambiguous", "Control Ultimate Edition", `{"success":true,"data":[{"id":8,"name":"Control"},{"id":9,"name":"Control"}]}`, 200, "", []string{"Control Ultimate Edition"}},
+		{"nothing to strip", "Control", `{"success":true,"data":[]}`, 200, "", []string{"Control"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var searches []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				term, search := strings.CutPrefix(r.URL.Path, "/search/autocomplete/")
+				switch {
+				case !search:
+					_, _ = w.Write([]byte(`{"success":true,"data":[{"url":"` + banner + `"}]}`))
+				case len(searches) == 0:
+					searches = append(searches, term)
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(tc.first))
+				default:
+					searches = append(searches, term)
+					_, _ = w.Write([]byte(`{"success":true,"data":[{"id":7,"name":"Control","verified":true}]}`))
+				}
+			}))
+			defer srv.Close()
+			c := New(Options{APIKey: "k", APIBase: srv.URL, HTTPClient: srv.Client(), Interval: time.Millisecond})
+			got, err := c.BannerByTitle(t.Context(), tc.title, normalize)
+			if err != nil || got != tc.want || !slices.Equal(searches, tc.searches) {
+				t.Fatalf("got %q, %v after searching %q; want %q after %q", got, err, searches, tc.want, tc.searches)
+			}
+		})
+	}
+}

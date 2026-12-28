@@ -482,6 +482,7 @@
     "already_member": "That person is already in this group.",
     "already_owner": "That person already owns this group.",
     "member_not_found": "That person is not a member of this group.",
+    "member_disabled": "That person's account is disabled, so they cannot own the group.",
     "owner_must_transfer": "Make another member the owner before you leave.",
     "invite_invalid": "This invite link is no longer valid. Ask for a new one.",
     "invite_max_uses_invalid": "Number of uses must be between 1 and 50.",

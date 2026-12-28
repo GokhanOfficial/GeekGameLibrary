@@ -56,5 +56,10 @@ UPDATE invites SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?;
 -- name: RevokeUserInvites :execrows
 UPDATE invites SET revoked_at = COALESCE(revoked_at, ?) WHERE created_by = ?;
 
+-- An admin who loses the role loses the instance invites made with it.
+-- name: RevokeUserInstanceInvites :execrows
+UPDATE invites SET revoked_at = COALESCE(revoked_at, sqlc.arg(revoked_at))
+WHERE created_by = sqlc.arg(created_by) AND kind = 'instance';
+
 -- name: RevokeAllGroupInvites :execrows
 UPDATE invites SET revoked_at = COALESCE(revoked_at, ?) WHERE group_id = ?;

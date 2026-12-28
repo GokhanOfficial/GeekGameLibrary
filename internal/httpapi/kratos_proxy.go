@@ -130,7 +130,12 @@ func (p *kratosProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		r.ContentLength = int64(len(body))
 		if path == "/self-service/login" {
-			att, retry, ok := p.limiter.Begin(p.clientIP.Resolve(r), loginLimitName(body))
+			name, ok := loginLimitName(body)
+			if !ok {
+				WriteError(w, http.StatusBadRequest, "invalid_json", "The request body is not a valid sign-in request.")
+				return
+			}
+			att, retry, ok := p.limiter.Begin(p.clientIP.Resolve(r), name)
 			if !ok {
 				failRequest(p.log, w, r, &auth.RateLimitedError{RetryAfter: retry})
 				return
@@ -163,18 +168,53 @@ func readJSONBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 }
 
 // loginLimitName picks the limiter bucket of a login submission: the
-// identifier for passwords, one shared bucket per client for everything else
-// (second-factor codes above all). '#' cannot occur in a username.
-func loginLimitName(body []byte) string {
-	var in struct {
-		Method     string `json:"method"`
-		Identifier string `json:"identifier"`
+// identifier for passwords (password_identifier is Kratos's older name for it),
+// one shared bucket per client for everything else (second-factor codes above
+// all). '#' cannot occur in a username.
+//
+// Kratos ignores the case of keys and lets the last copy win, so another
+// spelling or a repeated key could name a user the limiter does not see. Such a
+// body, like one that is not a single JSON object, is refused (false).
+func loginLimitName(body []byte) (string, bool) {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return "", false
 	}
-	_ = json.Unmarshal(body, &in)
-	if in.Method == "password" && in.Identifier != "" {
-		return in.Identifier
+	in := map[string]any{}
+	for dec.More() {
+		t, err := dec.Token()
+		if err != nil {
+			return "", false
+		}
+		key, _ := t.(string)
+		var value any
+		if err := dec.Decode(&value); err != nil {
+			return "", false
+		}
+		for _, name := range []string{"method", "identifier", "password_identifier"} {
+			if !strings.EqualFold(key, name) {
+				continue
+			}
+			if _, seen := in[name]; seen || key != name {
+				return "", false
+			}
+			in[name] = value
+		}
 	}
-	return "#other"
+	if _, err := dec.Token(); err != nil { // the closing brace
+		return "", false
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return "", false
+	}
+	if in["method"] == "password" {
+		for _, name := range []string{"identifier", "password_identifier"} {
+			if id, _ := in[name].(string); id != "" {
+				return id, true
+			}
+		}
+	}
+	return "#other", true
 }
 
 // settleAttempt records the outcome of a login submission. A 422 asks for

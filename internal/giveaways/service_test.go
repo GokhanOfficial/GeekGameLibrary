@@ -164,3 +164,20 @@ func mustExec(t *testing.T, conn *sql.DB, stmt string, args ...any) {
 		t.Fatal(err)
 	}
 }
+
+func TestITADRateLimitIsRecorded(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "0")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer upstream.Close()
+	conn := dbtest.Open(t)
+	svc := New(Options{DB: conn, Client: itad.New(itad.Options{APIKey: rand.Text(), APIBase: upstream.URL, Interval: time.Nanosecond})})
+	if err := svc.refresh(t.Context()); err == nil {
+		t.Fatal("a rate-limited refresh reported success")
+	}
+	var code string
+	if err := conn.QueryRow("SELECT last_error FROM giveaway_sync WHERE source = 'itad'").Scan(&code); err != nil || code != "rate_limit" {
+		t.Fatalf("last_error = %q, %v; want rate_limit", code, err)
+	}
+}

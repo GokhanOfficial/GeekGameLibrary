@@ -232,6 +232,15 @@ func TestCompleteLink(t *testing.T) {
 		wantCheck bool // should the verification POST have happened
 	}{
 		{name: "success", isValid: true, wantCheck: true},
+		// An OpenID provider may validate another copy than the one read here.
+		{name: "duplicate identity", isValid: true, wantErr: stores.ErrInvalidInput,
+			mutate: func(q url.Values) {
+				other := strings.Replace(q.Get("openid.claimed_id"), "0001", "0002", 1)
+				q["openid.claimed_id"] = []string{q.Get("openid.claimed_id"), other}
+				q["openid.identity"] = []string{q.Get("openid.identity"), other}
+			}},
+		{name: "duplicate signature", isValid: true, wantErr: stores.ErrInvalidInput,
+			mutate: func(q url.Values) { q.Add("openid.sig", "b3RoZXI=") }},
 		{name: "return_to carries extra openid params", isValid: true, wantCheck: true,
 			mutate: func(q url.Values) { q.Set("openid.return_to", testCallback+"&openid.junk=1") }},
 		{name: "bad claimed_id host", isValid: true, wantErr: stores.ErrInvalidInput,

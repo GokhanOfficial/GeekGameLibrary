@@ -162,6 +162,16 @@ SELECT COUNT(*) FROM store_products WHERE game_id = ?;
 INSERT OR IGNORE INTO hidden_games (user_id, game_id, created_at)
 SELECT h.user_id, sqlc.arg(target_id), h.created_at FROM hidden_games h WHERE h.game_id = sqlc.arg(source_id);
 
+-- The same for one product that leaves its game while others stay: only users
+-- who own that product hide its new game.
+-- name: MatchCopyProductOwnerHidden :exec
+INSERT OR IGNORE INTO hidden_games (user_id, game_id, created_at)
+SELECT h.user_id, sqlc.arg(target_id), h.created_at
+FROM hidden_games h
+WHERE h.game_id = sqlc.arg(source_id)
+  AND EXISTS (SELECT 1 FROM ownerships o JOIN store_accounts a ON a.id = o.account_id
+              WHERE o.product_id = sqlc.arg(product_id) AND a.user_id = h.user_id);
+
 -- name: MatchDeleteGame :exec
 DELETE FROM games WHERE id = ?;
 
@@ -200,7 +210,8 @@ WHERE id = sqlc.arg(id) AND igdb_id = sqlc.narg(igdb_id)
 
 -- IGDB values replace store summary/genres/release_date/cover, but never
 -- overwrite an existing hero banner: hero priority is SteamGridDB > store >
--- IGDB landscape fallback (D15).
+-- IGDB landscape fallback (D15). A game that gains its first Steam AppID here is
+-- looked up at SteamGridDB again, now by AppID.
 -- name: MatchApplyIGDBMetadata :exec
 UPDATE games
 SET summary                = COALESCE(sqlc.narg(summary), summary),
@@ -215,8 +226,15 @@ SET summary                = COALESCE(sqlc.narg(summary), summary),
     igdb_rating_count      = sqlc.arg(igdb_rating_count),
     igdb_critic_count      = sqlc.arg(igdb_critic_count),
     igdb_hypes             = sqlc.arg(igdb_hypes),
-    igdb_age_ratings_count = sqlc.arg(igdb_age_ratings_count)
-WHERE id = sqlc.arg(id) AND igdb_id IS NOT NULL;
+    igdb_age_ratings_count = sqlc.arg(igdb_age_ratings_count),
+    igdb_steam_app_id      = COALESCE(sqlc.narg(igdb_steam_app_id), igdb_steam_app_id),
+    sgdb_checked_at        = CASE
+        WHEN sqlc.narg(igdb_steam_app_id) IS NOT NULL AND games.igdb_steam_app_id IS NULL AND hero_source != 'steamgriddb'
+             AND NOT EXISTS (SELECT 1 FROM store_products p WHERE p.game_id = games.id AND p.store = 'steam')
+        THEN NULL
+        ELSE sgdb_checked_at
+    END
+WHERE games.id = sqlc.arg(id) AND games.igdb_id IS NOT NULL;
 
 -- A game IGDB no longer knows is retried later, not in a loop.
 -- name: MatchTouchGameMetadata :exec
@@ -227,13 +245,13 @@ SET metadata_updated_at   = ?,
 WHERE id = ?;
 
 -- SteamGridDB banner queue: games never checked or due for a periodic refresh.
--- Includes the linked Steam product id (when any) so SteamGridDB can be queried
--- directly by Steam AppID without a title search.
+-- Includes the linked Steam product id, else the AppID IGDB lists, so
+-- SteamGridDB can be queried directly by Steam AppID without a title search.
 -- name: MatchListGamesNeedingBanners :many
 SELECT g.id, g.title,
        CAST(COALESCE((SELECT sp.store_product_id FROM store_products sp
                       WHERE sp.game_id = g.id AND sp.store = 'steam'
-                      ORDER BY sp.id LIMIT 1), '') AS TEXT) AS steam_app_id
+                      ORDER BY sp.id LIMIT 1), g.igdb_steam_app_id, '') AS TEXT) AS steam_app_id
 FROM games g
 WHERE g.sgdb_checked_at IS NULL OR g.sgdb_checked_at < ?
 ORDER BY g.sgdb_checked_at, g.id

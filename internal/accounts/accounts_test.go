@@ -498,6 +498,24 @@ func TestSetAndClearSteamKey(t *testing.T) {
 	if list, _ := e.svc.List(ctx, alice); list[0].HasOwnAPIKey {
 		t.Error("key not removed")
 	}
+
+	// Both work again after the master key changed.
+	e.loseSteamCredentials(t, id)
+	if err := e.svc.SetSteamKey(ctx, alice, id, goodKey); err != nil {
+		t.Fatalf("set over unreadable credentials: %v", err)
+	}
+	e.sync.Wait()
+	if list, _ := e.svc.List(ctx, alice); !list[0].HasOwnAPIKey {
+		t.Error("key not stored over unreadable credentials")
+	}
+	e.loseSteamCredentials(t, id)
+	if err := e.svc.ClearSteamKey(ctx, alice, id); err != nil {
+		t.Fatalf("clear over unreadable credentials: %v", err)
+	}
+	e.sync.Wait()
+	if got, err := e.sync.OpenCredentials(ctx, e.q, id); err != nil || string(got) != `{"v":1}` {
+		t.Errorf("credentials after clearing = %q, %v", got, err)
+	}
 }
 
 func TestUnlinkAllForUserCallsEveryConnectorBestEffortAndKeepsRows(t *testing.T) {
@@ -533,5 +551,58 @@ func TestUnlinkAllForUserCallsEveryConnectorBestEffortAndKeepsRows(t *testing.T)
 	}
 	if n := e.count(t, `SELECT COUNT(*) FROM store_accounts`); n != 3 {
 		t.Fatalf("UnlinkAllForUser must leave row removal to the deletion: %d accounts", n)
+	}
+}
+
+// loseSteamCredentials replaces the account's credentials with ones sealed
+// under another master key.
+func (e *env) loseSteamCredentials(t *testing.T, id int64) {
+	t.Helper()
+	other, err := crypto.NewSealer(bytes.Repeat([]byte{9}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := other.Seal([]byte(`{"v":1}`), crypto.AAD("store_credentials", id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.setCredentials(t, id, sealed)
+}
+
+func (e *env) setCredentials(t *testing.T, id int64, sealed []byte) {
+	t.Helper()
+	if _, err := e.db.Exec(`UPDATE store_credentials SET ciphertext = ? WHERE account_id = ?`, sealed, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSteamRelinkRepairsUnreadableCredentials(t *testing.T) {
+	e := newEnv(t, stores.Steam, stores.LinkRedirect)
+	e.conn.account = stores.LinkedAccount{ExternalID: "76561198000000001", DisplayName: "S", Credentials: []byte(`{"v":1}`)}
+	ctx := context.Background()
+	link := func() int64 {
+		t.Helper()
+		ls, _ := e.svc.Begin(ctx, alice, stores.Steam)
+		v, err := e.svc.CompleteSteam(ctx, alice, ls.FlowID, url.Values{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.sync.Wait()
+		return v.ID
+	}
+	id := link()
+	corrupt, err := e.sync.SealCredentials(id, []byte(`not json`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, lose := range map[string]func(){
+		"other master key": func() { e.loseSteamCredentials(t, id) },
+		"corrupt document": func() { e.setCredentials(t, id, corrupt) },
+	} {
+		lose()
+		link()
+		if got, err := e.sync.OpenCredentials(ctx, e.q, id); err != nil || string(got) != `{"v":1}` {
+			t.Errorf("%s: credentials after the relink = %q, %v", name, got, err)
+		}
 	}
 }

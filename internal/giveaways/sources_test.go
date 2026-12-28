@@ -424,3 +424,17 @@ func TestConcurrentLunaSessions(t *testing.T) {
 		}
 	}
 }
+
+func TestRetryTimeIsCapped(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for raw, want := range map[string]time.Duration{
+		"60": time.Minute, "86400": 15 * time.Minute, "18446744073709551615": 15 * time.Minute,
+		now.Add(2 * time.Minute).Format(http.TimeFormat): 2 * time.Minute,
+		now.AddDate(50, 0, 0).Format(http.TimeFormat):    15 * time.Minute,
+		"": 5 * time.Second,
+	} {
+		if got := retryTime(raw, now).Sub(now); got != want {
+			t.Errorf("retryTime(%q) = now+%s, want now+%s", raw, got, want)
+		}
+	}
+}

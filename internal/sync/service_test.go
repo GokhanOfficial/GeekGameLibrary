@@ -897,3 +897,135 @@ func TestUnresolvedIDDoesNotGrantOwnership(t *testing.T) {
 		t.Fatalf("bob owns %d products, want 1", n)
 	}
 }
+
+// A store artwork lookup that failed when a game was new must not leave the
+// game without images once a later sync gets them.
+func TestLaterArtworkReachesMatchedGames(t *testing.T) {
+	e := newEnv(t)
+	bare := items(4)
+	for i := range bare {
+		bare[i].CoverURL, bare[i].HeroURL = "", ""
+	}
+	e.conn.set(stores.LibraryResult{Items: bare}, nil)
+	e.sync(t)
+	set := func(title, stmt string) {
+		t.Helper()
+		if _, err := e.db.Exec(`UPDATE games SET `+stmt+` WHERE title = ?`, title); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set("Game 1", `hero_url = 'https://images.example.com/fallback.jpg', hero_source = 'igdb', cover_url = 'https://images.example.com/kept.jpg'`)
+	set("Game 2", `hero_url = 'https://images.example.com/grid.jpg', hero_source = 'steamgriddb', cover_url = ''`)
+	set("Game 3", `hero_url = 'https://images.example.com/first.jpg'`)
+
+	e.conn.set(stores.LibraryResult{Items: items(4)}, nil)
+	e.sync(t)
+	for title, want := range map[string][3]string{
+		"Game 0": {"https://images.example.com/0/cover.jpg", "https://images.example.com/0/hero.jpg", "store"},
+		"Game 1": {"https://images.example.com/kept.jpg", "https://images.example.com/1/hero.jpg", "store"},
+		"Game 2": {"https://images.example.com/2/cover.jpg", "https://images.example.com/grid.jpg", "steamgriddb"},
+		"Game 3": {"https://images.example.com/3/cover.jpg", "https://images.example.com/first.jpg", "store"},
+	} {
+		var cover, hero sql.NullString
+		var source string
+		if err := e.db.QueryRow(`SELECT cover_url, hero_url, hero_source FROM games WHERE title = ?`, title).Scan(&cover, &hero, &source); err != nil {
+			t.Fatal(err)
+		}
+		if got := [3]string{cover.String, hero.String, source}; got != want {
+			t.Errorf("%s = %v, want %v", title, got, want)
+		}
+	}
+}
+
+// D13: ids the account does not own are no proof that the library was read.
+func TestOnlyUnownedUnresolvedIDsCountAsAnEmptyFetch(t *testing.T) {
+	e := newEnv(t)
+	e.conn.set(stores.LibraryResult{Items: items(2)}, nil)
+	e.sync(t)
+	e.conn.set(stores.LibraryResult{UnresolvedIDs: []string{"unowned-movie-id"}}, nil)
+	e.sync(t)
+	if n := e.liveOwnerships(t); n != 2 {
+		t.Errorf("%d live ownerships, want 2", n)
+	}
+	if a := e.account(t); a.ItemCount != 2 || a.Status != StatusWarning || a.StatusCode.String != CodeEmptyFetch {
+		t.Errorf("account = %+v, want an empty_fetch warning with 2 items", a)
+	}
+}
+
+// relink stores new credentials the way accounts.Service does.
+func (e *env) relink(t *testing.T, creds string) {
+	t.Helper()
+	if err := e.svc.PersistCredentials(t.Context(), e.q, e.acct, []byte(creds), time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.q.AcctRelink(t.Context(), sqlc.AcctRelinkParams{DisplayName: "ext-1", NextSyncAt: e.clock.Now().Unix(), ID: e.acct}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRelinkDuringASyncWins(t *testing.T) {
+	const fresh = `{"v":1,"refresh":"fresh"}`
+	stale := stores.LibraryResult{Credentials: []byte(`{"v":1,"refresh":"stale"}`)}
+	for _, tc := range []struct {
+		name string
+		res  stores.LibraryResult
+		err  error
+		// late unblocks the old run between the relink and its notification.
+		late bool
+	}{
+		{"rotated and rejected", stale, stores.ErrNeedsReauth, false},
+		{"rejected", stores.LibraryResult{}, stores.ErrNeedsReauth, false},
+		{"empty library", stale, nil, false},
+		{"notified late", stale, stores.ErrNeedsReauth, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			calls := func() int { e.conn.mu.Lock(); defer e.conn.mu.Unlock(); return e.conn.calls }
+			gate := make(chan struct{})
+			e.conn.gate = gate
+			e.conn.set(tc.res, tc.err)
+			e.svc.Enqueue(e.acct)
+			waitFor(t, func() bool { return calls() == 1 })
+
+			e.relink(t, fresh)
+			e.conn.mu.Lock()
+			e.conn.gate, e.conn.res, e.conn.err = nil, stores.LibraryResult{Items: items(1)}, nil
+			e.conn.mu.Unlock()
+			if tc.late {
+				close(gate)
+				e.svc.Wait()
+				if a := e.account(t); a.Status != StatusOK {
+					t.Errorf("status before the notification = %s", a.Status)
+				}
+				e.svc.NotifyCredentialsChanged(e.acct)
+			} else {
+				e.svc.NotifyCredentialsChanged(e.acct)
+				close(gate)
+			}
+			e.svc.Wait()
+
+			if got, err := e.svc.OpenCredentials(t.Context(), e.q, e.acct); err != nil || string(got) != fresh {
+				t.Errorf("credentials = %s, %v; want the relinked ones", got, err)
+			}
+			if n := calls(); n != 2 || string(e.conn.creds) != fresh {
+				t.Errorf("%d fetches, the last with %s; want 2 with the new credentials", n, e.conn.creds)
+			}
+			if a := e.account(t); a.Status != StatusOK || a.ItemCount != 1 {
+				t.Errorf("account = %+v", a)
+			}
+			if e.svc.IsSyncing(e.acct) {
+				t.Error("the account is still marked as syncing")
+			}
+		})
+	}
+}
+
+func TestCredentialChangeWithoutARunStartsOne(t *testing.T) {
+	e := newEnv(t)
+	e.conn.set(stores.LibraryResult{Items: items(1)}, nil)
+	e.svc.NotifyCredentialsChanged(e.acct)
+	e.svc.Wait()
+	if e.conn.calls != 1 {
+		t.Fatalf("%d fetches, want 1", e.conn.calls)
+	}
+}

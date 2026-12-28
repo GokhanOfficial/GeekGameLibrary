@@ -505,6 +505,13 @@ func (s *Service) TransferOwnership(ctx context.Context, actorID, groupID, newOw
 		} else if err != nil {
 			return fmt.Errorf("groups: membership: %w", err)
 		}
+		u, err := q.GetUserByID(ctx, newOwnerID)
+		if err != nil {
+			return fmt.Errorf("groups: new owner: %w", err)
+		}
+		if u.DisabledAt.Valid {
+			return apierr.Conflict("member_disabled", "Cannot transfer ownership to a disabled user.")
+		}
 		return setOwner(ctx, q, groupID, actorID, newOwnerID, s.now())
 	})
 }

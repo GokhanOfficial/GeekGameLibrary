@@ -466,3 +466,50 @@ func TestSafeTransportRefusesSpecialPurposeAddresses(t *testing.T) {
 		}
 	}
 }
+
+// A client that stops reading must not hold a fetch slot.
+func TestStalledClientReleasesItsSlot(t *testing.T) {
+	big := bytes.Repeat([]byte("x"), 32<<20) // more than the socket buffers hold
+	client := upstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		if r.URL.Path == "/big.png" {
+			_, _ = w.Write(big)
+			return
+		}
+		_, _ = w.Write(png())
+	})
+	h, s := newTestHandler(client, func(o *Options) {
+		o.MaxConcurrent, o.MaxBytes = 1, int64(len(big))
+		o.Timeout, o.AcquireTimeout, o.WriteTimeout = time.Minute, 5*time.Second, 50*time.Millisecond
+	})
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	stalled, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stalled.Close() }()
+	if _, err := io.WriteString(stalled, "GET "+s.URL("https://images.igdb.com/big.png")+" HTTP/1.1\r\nHost: x\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); len(h.sem) == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the first request never started")
+		}
+	}
+
+	// Two requests on one connection: the deadline must not outlive a response.
+	for range 2 {
+		resp, err := http.Get(srv.URL + s.URL("https://images.igdb.com/a.png"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != 200 || err != nil || !bytes.Equal(body, png()) {
+			t.Fatalf("status %d, %d bytes, %v", resp.StatusCode, len(body), err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}

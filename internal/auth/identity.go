@@ -79,7 +79,7 @@ func (s *Service) ResolveIdentity(ctx context.Context, id kratos.Identity) (sqlc
 		return sqlc.User{}, fmt.Errorf("auth: resolve identity: %w", err)
 	}
 	if role := s.admins.role(id); u.Role != role {
-		if err := s.q.UpdateUserRole(ctx, sqlc.UpdateUserRoleParams{Role: role, ID: u.ID}); err != nil {
+		if err := s.changeRole(ctx, u, role); err != nil {
 			return sqlc.User{}, fmt.Errorf("auth: update role: %w", err)
 		}
 		s.log.InfoContext(ctx, "user role changed by identity", "user_id", u.ID, "role", role)
@@ -89,6 +89,24 @@ func (s *Service) ResolveIdentity(ctx context.Context, id kratos.Identity) (sqlc
 		return sqlc.User{}, ErrAccountDisabled
 	}
 	return u, nil
+}
+
+// changeRole stores a new role. A former admin's instance invites are revoked
+// with it, so they do not come back to life if the role returns.
+func (s *Service) changeRole(ctx context.Context, u sqlc.User, role string) error {
+	return db.InTx(ctx, s.db, func(q *sqlc.Queries) error {
+		if err := q.UpdateUserRole(ctx, sqlc.UpdateUserRoleParams{Role: role, ID: u.ID}); err != nil {
+			return err
+		}
+		if u.Role != RoleAdmin {
+			return nil
+		}
+		_, err := q.RevokeUserInstanceInvites(ctx, sqlc.RevokeUserInstanceInvitesParams{
+			RevokedAt: sql.NullInt64{Int64: s.now().Unix(), Valid: true},
+			CreatedBy: sql.NullInt64{Int64: u.ID, Valid: true},
+		})
+		return err
+	})
 }
 
 // adoptIdentity links or creates the user for an identity in one write

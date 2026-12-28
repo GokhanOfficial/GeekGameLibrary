@@ -37,6 +37,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Invite tokens no longer appear in request logs.
 - The login rate limit can no longer be avoided by asking the bundled Kratos for HTML answers, and a login that needs another step no longer clears earlier failures.
+- Nor can it be avoided by naming the user in another field or spelling (`password_identifier`, `IDENTIFIER`).
+- A Steam sign-in with a repeated OpenID parameter is refused.
+- An administrator who loses the role loses the instance invites they made, also if the role returns. A group can no longer be handed to a disabled member.
+- A client that stops reading an image no longer blocks the image proxy for others.
+- A hidden game stays hidden when your copy is split off or matched to another game.
 
 ### Fixed
 
@@ -61,6 +66,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Store accounts are asked to sign in again only when the store says the sign-in is invalid, not on a firewall page or another refusal.
 - A Prime giveaway listed by both Amazon Luna and IsThereAnyDeal appears once, and Epic giveaways with a `/home` page address are no longer skipped.
 - The search box keeps the space before the next word, and the admin panel names the free games sources setting.
+- Games added while a store's artwork was unavailable get their images with a later sync.
+- A store answer that lists only items you do not own no longer marks the whole library as missing.
+- Reconnecting a store account or changing a Steam API key during a sync no longer loses the new sign-in; the account syncs again right after.
+- Reconnecting a Steam account, or setting or removing its API key, works again after the master key changed.
+- Editions of expanded games match the base game, "The Forest" and "Forest" are told apart, and titles with both an edition and a Roman numeral are found.
+- More games owned outside Steam get a SteamGridDB banner: by the Steam AppID IGDB lists (migration 15, filled with the next metadata refresh), and by the title without its edition.
+- A long `Retry-After` no longer stops giveaway refreshes for hours, and an IsThereAnyDeal rate limit is shown as such.
 
 ## [0.1.0] - 2026-12-07
 

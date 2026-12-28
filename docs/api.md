@@ -37,7 +37,7 @@ The browser talks to Kratos itself, at `kratosPublicUrl`, with [browser flows](h
 | POST | `/self-service/login`, `/self-service/settings` (JSON, up to 64 KB) |
 | GET, DELETE | `/sessions`; also `GET /sessions/whoami` and `DELETE /sessions/{id}` |
 
-Failed logins there count against the login rate limit (`429 rate_limited` with `Retry-After`). Errors of the proxy itself use this API's error shape; everything else is Kratos's own.
+Failed logins there count against the login rate limit (`429 rate_limited` with `Retry-After`). A login body that repeats `method`, `identifier` or `password_identifier`, or spells them in another case, is refused with `400 invalid_json`. Errors of the proxy itself use this API's error shape; everything else is Kratos's own.
 
 ## Libraries and games
 
@@ -250,7 +250,7 @@ Responses are objects with a named envelope (`{"groups": [...]}`, `{"group": {..
 | DELETE | `/groups/{id}` | owner only; 204 |
 | POST | `/groups/{id}/members` | owner: `{username}` sends a consent-based join request; always returns `202 {"status": "sent"}` for valid, nonexistent, disabled, already-pending or already-member usernames (no username enumeration); `400 username_length` / `username_chars` for malformed input |
 | DELETE | `/groups/{id}/members/{userId}` | owner removes, or any member leaves (own id); the owner gets `owner_must_transfer` 409 unless alone, in which case the group is deleted; 204 |
-| POST | `/groups/{id}/owner` | owner: `{userId}` transfers ownership to a member; the old owner stays a member; returns `{group}`; `member_not_found` 404, `already_owner` 409 |
+| POST | `/groups/{id}/owner` | owner: `{userId}` transfers ownership to a member; the old owner stays a member; returns `{group}`; `member_not_found` 404, `already_owner` and `member_disabled` 409 |
 | GET | `/group-requests` | `{requests: GroupJoinRequest[]}`: pending incoming join requests for the signed-in user whose inviter is still an enabled owner of the group, newest first |
 | POST | `/group-requests/{id}/accept` | target user only: joins the group inside a transaction (verifying group, target and inviter authority), sets `defaultGroupId` if null (D4), deletes the request; returns `200 {group}` (summary); `404 not_found` otherwise |
 | POST | `/group-requests/{id}/decline` | target user only: deletes the pending request without joining; `204`; `404 not_found` otherwise |
@@ -419,6 +419,7 @@ A store rate limit during a background sync changes nothing but the next attempt
 | 404 | `invite_invalid` | dead link: unknown, malformed, expired, revoked, used up, or its creator lost the authority it was minted with |
 | 409 | `already_member` | that person is already in the group (group invite accept) |
 | 409 | `already_owner` | that person already owns the group |
+| 409 | `member_disabled` | the new owner's account is disabled |
 | 409 | `owner_must_transfer` | the owner tried to leave a group that still has other members |
 | 409 | `instance_invite` | `accept` on an instance invite (it creates accounts instead) |
 | 429 | `rate_limited` | the invite-attempt budget for this IP is spent; `Retry-After` |

@@ -113,7 +113,9 @@ type Service struct {
 	sem chan struct{}
 
 	mu      stdsync.Mutex
-	running map[int64]bool // accounts queued or running
+	running map[int64]bool   // accounts queued or running
+	gen     map[int64]uint64 // counts credential changes per account
+	rerun   map[int64]bool   // running with credentials that were replaced since
 	base    context.Context
 	wg      stdsync.WaitGroup
 }
@@ -124,8 +126,8 @@ func New(o Options) *Service {
 		db: o.DB, q: sqlc.New(o.DB), sealer: o.Sealer, registry: o.Registry, log: o.Log, matcher: o.Matcher,
 		interval: o.IntervalFunc, cooldown: o.ManualCooldown, fetchTimeout: o.FetchTimeout,
 		now: o.Now, jitter: o.Jitter,
-		running: map[int64]bool{},
-		base:    context.Background(),
+		running: map[int64]bool{}, gen: map[int64]uint64{}, rerun: map[int64]bool{},
+		base: context.Background(),
 	}
 	if s.log == nil {
 		s.log = slog.Default()
@@ -205,10 +207,35 @@ func (s *Service) claim(id int64) bool {
 	return true
 }
 
+// release ends a claim. When the credentials changed during the run, the
+// account stays claimed for one follow-up run.
 func (s *Service) release(id int64) {
 	s.mu.Lock()
-	delete(s.running, id)
+	again := s.rerun[id]
+	delete(s.rerun, id)
+	if !again {
+		delete(s.running, id)
+	}
 	s.mu.Unlock()
+	if again {
+		s.start(id)
+	}
+}
+
+// beginRun returns the credential generation of a run that is about to read the
+// account. Earlier changes need no follow-up run: this one sees them.
+func (s *Service) beginRun(id int64) uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.rerun, id)
+	return s.gen[id]
+}
+
+// superseded reports whether the credentials changed since beginRun returned gen.
+func (s *Service) superseded(id int64, gen uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.gen[id] != gen
 }
 
 // Enqueue starts a background run for the account. It returns false when a
@@ -220,6 +247,25 @@ func (s *Service) Enqueue(accountID int64) bool {
 	}
 	s.start(accountID)
 	return true
+}
+
+// NotifyCredentialsChanged starts a run after the account's credentials were
+// replaced (a new link, a re-link or a new API key). A run already in progress
+// used the old ones: its result is dropped and another run follows it. Call it
+// after the new credentials are committed.
+func (s *Service) NotifyCredentialsChanged(accountID int64) {
+	s.mu.Lock()
+	s.gen[accountID]++
+	busy := s.running[accountID]
+	if busy {
+		s.rerun[accountID] = true
+	} else {
+		s.running[accountID] = true
+	}
+	s.mu.Unlock()
+	if !busy {
+		s.start(accountID)
+	}
 }
 
 // start runs a claimed account in the background and releases it afterwards.
@@ -302,13 +348,13 @@ func (s *Service) RequestManual(ctx context.Context, userID, accountID int64) er
 	return nil
 }
 
-// ScheduleNow makes the account due immediately and starts a run (after a new
-// link or a new API key). It does not use the manual cooldown.
+// ScheduleNow makes the account due immediately and starts a run after its
+// credentials changed. It does not use the manual cooldown.
 func (s *Service) ScheduleNow(ctx context.Context, accountID int64) error {
 	if err := s.q.AcctScheduleNow(ctx, sqlc.AcctScheduleNowParams{NextSyncAt: s.now().Unix(), ID: accountID}); err != nil {
 		return fmt.Errorf("sync: schedule: %w", err)
 	}
-	s.Enqueue(accountID)
+	s.NotifyCredentialsChanged(accountID)
 	return nil
 }
 
@@ -319,25 +365,43 @@ func (s *Service) SealCredentials(accountID int64, plaintext []byte) ([]byte, er
 
 // OpenCredentials decrypts the account's stored credentials.
 func (s *Service) OpenCredentials(ctx context.Context, q *sqlc.Queries, accountID int64) ([]byte, error) {
-	row, err := q.CredGet(ctx, accountID)
-	if err != nil {
-		return nil, err
-	}
-	return s.sealer.Open(row.Ciphertext, crypto.AAD("store_credentials", accountID))
+	plain, _, err := s.openCredentials(ctx, q, accountID)
+	return plain, err
 }
 
-// PersistCredentials seals and stores refreshed credentials.
+// openCredentials also returns the ciphertext, which identifies this version of
+// the credentials.
+func (s *Service) openCredentials(ctx context.Context, q *sqlc.Queries, accountID int64) (plain, sealed []byte, err error) {
+	row, err := q.CredGet(ctx, accountID)
+	if err != nil {
+		return nil, nil, err
+	}
+	plain, err = s.sealer.Open(row.Ciphertext, crypto.AAD("store_credentials", accountID))
+	return plain, row.Ciphertext, err
+}
+
+// rotateCredentials stores credentials a store rotated during a run that read
+// previous. It returns false when they were replaced or deleted meanwhile.
+func (s *Service) rotateCredentials(ctx context.Context, accountID int64, previous []byte, res stores.LibraryResult) (bool, error) {
+	sealed, err := s.SealCredentials(accountID, res.Credentials)
+	if err != nil {
+		return false, err
+	}
+	n, err := s.q.CredRotate(ctx, sqlc.CredRotateParams{
+		Ciphertext: sealed, KeyVersion: int64(s.sealer.Version()), ExpiresAt: nullTime(&res.CredentialsExpireAt),
+		UpdatedAt: s.now().Unix(), AccountID: accountID, Previous: previous,
+	})
+	return n > 0, err
+}
+
+// PersistCredentials seals and stores new credentials.
 func (s *Service) PersistCredentials(ctx context.Context, q *sqlc.Queries, accountID int64, blob []byte, expires time.Time) error {
 	sealed, err := s.SealCredentials(accountID, blob)
 	if err != nil {
 		return err
 	}
-	var exp sql.NullInt64
-	if !expires.IsZero() {
-		exp = sql.NullInt64{Int64: expires.Unix(), Valid: true}
-	}
 	n, err := q.CredUpdate(ctx, sqlc.CredUpdateParams{
-		Ciphertext: sealed, KeyVersion: int64(s.sealer.Version()), ExpiresAt: exp,
+		Ciphertext: sealed, KeyVersion: int64(s.sealer.Version()), ExpiresAt: nullTime(&expires),
 		UpdatedAt: s.now().Unix(), AccountID: accountID,
 	})
 	if err != nil {
@@ -369,6 +433,7 @@ func (s *Service) runSafely(ctx context.Context, id int64) {
 
 // run performs one sync of an account the caller has claimed.
 func (s *Service) run(ctx context.Context, id int64) {
+	gen := s.beginRun(id)
 	acct, err := s.q.AcctGet(ctx, id)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) && ctx.Err() == nil {
@@ -386,8 +451,11 @@ func (s *Service) run(ctx context.Context, id int64) {
 		s.setFailure(ctx, acct, StatusError, CodeStoreMissing, msgStoreGone, retry)
 		return
 	}
-	creds, err := s.OpenCredentials(ctx, s.q, id)
+	creds, sealed, err := s.openCredentials(ctx, s.q, id)
 	if err != nil {
+		if s.superseded(id, gen) {
+			return
+		}
 		log.WarnContext(ctx, "sync: credentials unreadable")
 		s.setFailure(ctx, acct, StatusNeedsReauth, CodeCredsUnreadable, msgCredsGone, retry)
 		return
@@ -406,14 +474,22 @@ func (s *Service) run(ctx context.Context, id int64) {
 	res, ferr := conn.FetchLibrary(fetchCtx, ref, creds)
 	cancel()
 
+	// A re-link during the fetch wins: whatever the old credentials brought must
+	// not replace the new ones or their status.
+	if s.superseded(id, gen) {
+		return
+	}
 	// Rotated credentials are persisted first, even when the fetch failed:
 	// the store has already invalidated the previous refresh token.
 	if res.Credentials != nil {
 		pctx, pcancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		if err := s.PersistCredentials(pctx, s.q, id, res.Credentials, res.CredentialsExpireAt); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			log.ErrorContext(ctx, "sync: persist rotated credentials failed", "err", err)
-		}
+		current, err := s.rotateCredentials(pctx, id, sealed, res)
 		pcancel()
+		if err != nil {
+			log.ErrorContext(ctx, "sync: persist rotated credentials failed", "err", err)
+		} else if !current {
+			return // re-linked just now, before the notification
+		}
 	}
 
 	if ferr != nil {
@@ -489,19 +565,14 @@ func (s *Service) setFailure(ctx context.Context, acct sqlc.StoreAccount, status
 
 // apply writes a successful fetch.
 //
-// Safety (D13): an empty fetch for an account that previously had items
-// changes nothing but the status. A non-empty fetch upserts everything in one
+// Safety (D13): a fetch that names no product of an account that previously had
+// items changes nothing but the status. Any other fetch upserts everything in one
 // transaction, marks absent ownerships missing, clears the mark on returning
 // ones and purges rows missing for more than MissingGrace. Owned products among
 // unresolved, which the store listed without catalog data, count as present.
 func (s *Service) apply(ctx context.Context, acct sqlc.StoreAccount, fetched []stores.OwnedItem, unresolved []string) error {
 	items := dedupe(fetched)
 	interval := s.intervalAt(ctx)
-	if len(items) == 0 && len(unresolved) == 0 && acct.ItemCount > 0 {
-		s.setFailure(ctx, acct, StatusWarning, CodeEmptyFetch, msgEmptyFetch, interval)
-		return nil
-	}
-
 	now := s.now()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -559,6 +630,14 @@ func (s *Service) apply(ctx context.Context, acct sqlc.StoreAccount, fetched []s
 			return fmt.Errorf("keep owned: %w", err)
 		}
 		seen[pid] = struct{}{}
+	}
+	if len(seen) == 0 && (len(existing) > 0 || acct.ItemCount > 0) {
+		_ = tx.Rollback() // releases the write lock setFailure needs
+		s.setFailure(ctx, acct, StatusWarning, CodeEmptyFetch, msgEmptyFetch, interval)
+		return nil
+	}
+	if err := q.SyncFillGameArtwork(ctx, acct.ID); err != nil {
+		return fmt.Errorf("fill artwork: %w", err)
 	}
 	for _, pid := range existing {
 		if _, ok := seen[pid]; ok {

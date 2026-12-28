@@ -24,7 +24,9 @@ const (
 	platformPC        = 6
 	gameTypeBundle    = 3
 	gameTypeExpanded  = 10
-	titleFields       = "fields id,name,slug,version_parent.id,version_parent.version_parent,game_type,parent_game,platforms,alternative_names.name;"
+	titleFields       = "fields id,name,slug,version_parent.id," +
+		"version_parent.version_parent.id,version_parent.version_parent.game_type,version_parent.version_parent.parent_game," +
+		"version_parent.game_type,version_parent.parent_game,game_type,parent_game,platforms,alternative_names.name;"
 )
 
 // notAGame are the game_type (formerly category) values that are never the game
@@ -180,15 +182,14 @@ func (c *Client) LookupByTitles(ctx context.Context, titles []string, normalize 
 	return out, nil
 }
 
-// searchTitle searches for the title as written and, when no result matches,
-// for its base game or its key. It returns 0 when neither names one game.
+// searchTitle searches for the title as written and, while no result matches,
+// for its base game and its key. It returns 0 when none of them names one game.
 func (c *Client) searchTitle(ctx context.Context, q *titleQuery, normalize func(string) string) (int64, error) {
-	written := strings.ToLower(q.clean)
-	texts := []string{q.clean}
-	if strings.ToLower(q.base) != written {
-		texts = append(texts, q.base)
-	} else if q.key != written {
-		texts = append(texts, q.key)
+	var texts []string
+	for _, text := range []string{q.clean, q.base, q.key} {
+		if !slices.ContainsFunc(texts, func(t string) bool { return strings.EqualFold(t, text) }) {
+			texts = append(texts, text)
+		}
 	}
 	for _, text := range texts {
 		rows, err := c.titleRows(ctx, fmt.Sprintf("search %s; %s limit %d;", Quote(text), titleFields, searchLimit))
@@ -265,14 +266,25 @@ func (c *Client) titleRows(ctx context.Context, body string) ([]titleRow, error)
 }
 
 // pickGame returns the single canonical game the matching rows stand for, or 0.
-// matched reports whether any row matched, which tells an ambiguous title from
-// an unknown one.
+// Rows named exactly like the title win over those that only share its key ("The
+// Forest" and "Forest"). matched reports whether any row matched, which tells an
+// ambiguous title from an unknown one.
 func pickGame(rows []titleRow, q *titleQuery, normalize func(string) string) (id int64, matched bool) {
-	all, pc := map[int64]bool{}, map[int64]bool{}
+	var candidates, exact []titleRow
 	for _, r := range rows {
 		if r.ID <= 0 || !r.isGame() || !r.matches(q, normalize) {
 			continue
 		}
+		candidates = append(candidates, r)
+		if strings.EqualFold(cleanTitle(r.Name), q.clean) {
+			exact = append(exact, r)
+		}
+	}
+	if len(exact) > 0 {
+		candidates = exact
+	}
+	all, pc := map[int64]bool{}, map[int64]bool{}
+	for _, r := range candidates {
 		canon := canonicalID(r.ID, r.VersionParent, r.ParentGame, r.kind())
 		all[canon] = true
 		if slices.Contains(r.Platforms, platformPC) {

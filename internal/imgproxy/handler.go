@@ -26,6 +26,7 @@ const (
 	DefaultMaxRedirects   = 3
 	DefaultMaxConcurrent  = 32
 	DefaultAcquireTimeout = 5 * time.Second
+	DefaultWriteTimeout   = 30 * time.Second
 
 	cacheControl = "public, max-age=2592000, immutable"
 )
@@ -46,6 +47,8 @@ type Options struct {
 	MaxRedirects   int
 	MaxConcurrent  int
 	AcquireTimeout time.Duration
+	// WriteTimeout bounds how long sending an image to the client may take.
+	WriteTimeout time.Duration
 }
 
 // Handler is the /img/ endpoint.
@@ -57,6 +60,7 @@ type Handler struct {
 	maxBytes       int64
 	maxRedirects   int
 	acquireTimeout time.Duration
+	writeTimeout   time.Duration
 	sem            chan struct{}
 }
 
@@ -69,6 +73,7 @@ func NewHandler(o Options) *Handler {
 		maxBytes:       o.MaxBytes,
 		maxRedirects:   o.MaxRedirects,
 		acquireTimeout: o.AcquireTimeout,
+		writeTimeout:   o.WriteTimeout,
 	}
 	if h.log == nil {
 		h.log = slog.Default()
@@ -84,6 +89,9 @@ func NewHandler(o Options) *Handler {
 	}
 	if h.acquireTimeout <= 0 {
 		h.acquireTimeout = DefaultAcquireTimeout
+	}
+	if h.writeTimeout <= 0 {
+		h.writeTimeout = DefaultWriteTimeout
 	}
 	timeout := o.Timeout
 	if timeout <= 0 {
@@ -332,6 +340,10 @@ func (h *Handler) fetch(w http.ResponseWriter, r *http.Request, src *url.URL) {
 		http.Error(w, "image too large", http.StatusBadGateway)
 		return
 	}
+
+	// The server has no write timeout, so a client that stops reading would keep
+	// its fetch slot. net/http clears the deadline after the response.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(h.writeTimeout))
 
 	hd := w.Header()
 	hd.Set("Content-Type", ct)

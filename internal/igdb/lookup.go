@@ -31,6 +31,7 @@ const (
 	pageLimit   = 500
 	imageIDMax  = 64
 	maxGenreLen = 64
+	maxAppIDLen = 20
 )
 
 // GameBatchSize is the number of game IDs sent per metadata request.
@@ -102,8 +103,9 @@ func Quote(s string) string {
 }
 
 // versionParent is a game's version_parent, which IGDB sends as a plain id or,
-// when expanded, as {id, version_parent}. ID is the root of what was sent, so
-// an edition of an edition resolves to the base game (two hops).
+// when expanded, as {id, version_parent, game_type, parent_game}. ID is the
+// canonical game of what was sent, so an edition of an edition or of an expanded
+// game resolves to the base game (two hops).
 type versionParent struct{ ID int64 }
 
 // UnmarshalJSON accepts both shapes.
@@ -112,16 +114,15 @@ func (v *versionParent) UnmarshalJSON(b []byte) error {
 		return json.Unmarshal(b, &v.ID)
 	}
 	var o struct {
-		ID     int64          `json:"id"`
-		Parent *versionParent `json:"version_parent"`
+		ID         int64          `json:"id"`
+		Parent     *versionParent `json:"version_parent"`
+		GameType   enumID         `json:"game_type"`
+		ParentGame int64          `json:"parent_game"`
 	}
 	if err := json.Unmarshal(b, &o); err != nil {
 		return err
 	}
-	v.ID = o.ID
-	if o.Parent != nil && o.Parent.ID > 0 {
-		v.ID = o.Parent.ID
-	}
+	v.ID = canonicalID(o.ID, o.Parent, o.ParentGame, o.GameType.ID)
 	return nil
 }
 
@@ -183,7 +184,9 @@ func (c *Client) LookupExternal(ctx context.Context, refs []ExternalRef) (map[Ex
 			for i, u := range chunk {
 				quoted[i] = Quote(u)
 			}
-			body := fmt.Sprintf("fields uid,external_game_source,game.id,game.version_parent.id,game.version_parent.version_parent,game.game_type,game.parent_game; where external_game_source = %d & uid = (%s) & game != null; limit %d;",
+			body := fmt.Sprintf("fields uid,external_game_source,game.id,game.version_parent.id,"+
+				"game.version_parent.version_parent.id,game.version_parent.version_parent.game_type,game.version_parent.version_parent.parent_game,"+
+				"game.version_parent.game_type,game.version_parent.parent_game,game.game_type,game.parent_game; where external_game_source = %d & uid = (%s) & game != null; limit %d;",
 				src, strings.Join(quoted, ","), pageLimit)
 			data, err := c.query(ctx, "external_games", body)
 			if err != nil {
@@ -226,6 +229,9 @@ type Game struct {
 	AggregatedRatingCount int
 	Hypes                 int
 	AgeRatingsCount       int
+	// SteamAppID is the game's Steam AppID, or "" when IGDB lists none or
+	// several.
+	SteamAppID string
 }
 
 // Image URL templates (IGDB image sizes). Cover art is portrait; the hero is
@@ -288,6 +294,27 @@ type gameRow struct {
 	AggregatedRatingCount int        `json:"aggregated_rating_count"`
 	Hypes                 int        `json:"hypes"`
 	AgeRatings            []int64    `json:"age_ratings"`
+	ExternalGames         []struct {
+		Source enumID `json:"external_game_source"`
+		UID    string `json:"uid"`
+	} `json:"external_games"`
+}
+
+// steamAppID returns the one Steam AppID IGDB lists for the game. Several (a
+// demo or an edition entered separately) say nothing certain and give "".
+func (r gameRow) steamAppID() string {
+	id := ""
+	for _, e := range r.ExternalGames {
+		uid := strings.TrimSpace(e.UID)
+		if e.Source.ID != SourceSteam || uid == "" || len(uid) > maxAppIDLen || strings.Trim(uid, "0123456789") != "" {
+			continue
+		}
+		if id != "" && id != uid {
+			return ""
+		}
+		id = uid
+	}
+	return id
 }
 
 // validImageID accepts the short alphanumeric ids IGDB uses (for example
@@ -330,7 +357,7 @@ func (c *Client) Games(ctx context.Context, ids []int64) (map[int64]Game, error)
 	out := make(map[int64]Game, len(ids))
 	uniq, seen := uniqueGameIDs(ids)
 	for chunk := range slices.Chunk(uniq, GameBatchSize) {
-		body := fmt.Sprintf("fields name,slug,summary,genres.name,first_release_date,cover.image_id,artworks.image_id,artworks.width,artworks.height,screenshots.image_id,screenshots.width,screenshots.height,total_rating_count,aggregated_rating_count,hypes,age_ratings; where id = (%s); limit %d;",
+		body := fmt.Sprintf("fields name,slug,summary,genres.name,first_release_date,cover.image_id,artworks.image_id,artworks.width,artworks.height,screenshots.image_id,screenshots.width,screenshots.height,total_rating_count,aggregated_rating_count,hypes,age_ratings,external_games.external_game_source,external_games.uid; where id = (%s); limit %d;",
 			formatGameIDs(chunk), pageLimit)
 		data, err := c.query(ctx, "games", body)
 		if err != nil {
@@ -351,6 +378,7 @@ func (c *Client) Games(ctx context.Context, ids []int64) (map[int64]Game, error)
 				AggregatedRatingCount: max(0, r.AggregatedRatingCount),
 				Hypes:                 max(0, r.Hypes),
 				AgeRatingsCount:       len(r.AgeRatings),
+				SteamAppID:            r.steamAppID(),
 			}
 			if r.Cover != nil && validImageID(r.Cover.ImageID) {
 				g.CoverImageID = r.Cover.ImageID

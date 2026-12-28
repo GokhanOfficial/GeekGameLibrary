@@ -194,3 +194,56 @@ func TestCentralKratosIsNotProxied(t *testing.T) {
 		t.Fatalf("central mode serves /_auth: %d %q", resp.StatusCode, body)
 	}
 }
+
+// The limiter must read the name Kratos will use. Kratos decodes keys without
+// regard to case, so any other spelling of them is refused.
+func TestLoginLimitName(t *testing.T) {
+	for _, tc := range []struct {
+		body, want string
+		ok         bool
+	}{
+		{`{"method":"password","identifier":"alice","password":"x"}`, "alice", true},
+		{`{"method":"password","password_identifier":"alice"}`, "alice", true},
+		{`{"method":"password","identifier":"","password_identifier":"alice"}`, "alice", true},
+		{`{"method":"password","identifier":"alice","password_identifier":"bob"}`, "alice", true},
+		{`{"method":"password"}`, "#other", true},
+		{`{"method":"password","identifier":7}`, "#other", true},
+		{`{"method":"totp","identifier":"alice"}`, "#other", true},
+		{`{"method":"totp","transient_payload":{"IDENTIFIER":"x"}}`, "#other", true},
+		{`{"method":"password","IDENTIFIER":"alice","password_identifier":"decoy"}`, "", false},
+		{`{"method":"password","identifier":"decoy","Identifier":"alice"}`, "", false},
+		{`{"method":"password","identifier":"decoy","identifier":"alice"}`, "", false},
+		{`{"METHOD":"password","method":"totp","identifier":"alice"}`, "", false},
+		{`{"method":"password","Password_Identifier":"alice"}`, "", false},
+		{`{"method":"password","pa\u017fsword_identifier":"alice"}`, "", false}, // folds to an s
+		{`{"method":"password","identifier":"alice"} {}`, "", false},
+		{`{"method":"password","identifier":"alice"`, "", false},
+		{`["password"]`, "", false},
+		{``, "", false},
+	} {
+		if got, ok := loginLimitName([]byte(tc.body)); got != tc.want || ok != tc.ok {
+			t.Errorf("loginLimitName(%s) = %q, %v; want %q, %v", tc.body, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestKratosProxyLimitsEverySpellingOfTheUser(t *testing.T) {
+	w := newWorld(t)
+	c := newClient(t, w.srv)
+	const path = "/_auth/self-service/login?flow=f"
+	st, body, _ := c.call("POST", path, `{"method":"password","IDENTIFIER":"admin","password_identifier":"decoy","password":"x"}`)
+	if st != 400 || errCode(body) != "invalid_json" {
+		t.Fatalf("other spelling = %d %v", st, body)
+	}
+	last := 0
+	for i := range 8 {
+		field := []string{"identifier", "password_identifier"}[i%2]
+		last, _, _ = c.call("POST", path, map[string]string{"method": "password", field: "admin", "password": "wrong"})
+		if last == 429 {
+			break
+		}
+	}
+	if last != 429 {
+		t.Fatalf("status = %d, want 429 for one user under two field names", last)
+	}
+}

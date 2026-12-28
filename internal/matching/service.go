@@ -694,7 +694,21 @@ func moveProduct(ctx context.Context, q *sqlc.Queries, p sqlc.StoreProduct, game
 		return err
 	}
 	if p.GameID.Valid && p.GameID.Int64 != gameID {
+		if err := copyOwnersHidden(ctx, q, p, gameID); err != nil {
+			return err
+		}
 		return dropIfEmpty(ctx, q, p.GameID.Int64, gameID)
+	}
+	return nil
+}
+
+// copyOwnersHidden hides gameID, which p moves to, for the owners of p who hid
+// the game it leaves. Otherwise the move would show them as owners again.
+func copyOwnersHidden(ctx context.Context, q *sqlc.Queries, p sqlc.StoreProduct, gameID int64) error {
+	if err := q.MatchCopyProductOwnerHidden(ctx, sqlc.MatchCopyProductOwnerHiddenParams{
+		TargetID: gameID, SourceID: p.GameID.Int64, ProductID: p.ID,
+	}); err != nil {
+		return fmt.Errorf("matching: copy hidden rows: %w", err)
 	}
 	return nil
 }

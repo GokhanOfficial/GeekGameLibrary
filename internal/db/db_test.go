@@ -376,3 +376,29 @@ func TestMigration00014RequeuesIGDBMatches(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestMigration00015RoundTrip(t *testing.T) {
+	ctx := t.Context()
+	conn := openTemp(t)
+	provider, err := goose.NewProvider(goose.DialectSQLite3, conn, migrations.FS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct{ version, columns int64 }{{14, 0}, {15, 1}, {14, 0}, {15, 1}} {
+		if step.columns == 0 {
+			_, err = provider.DownTo(ctx, step.version)
+			if err == nil {
+				_, err = provider.UpTo(ctx, step.version)
+			}
+		} else {
+			_, err = provider.UpTo(ctx, step.version)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var n int64
+		if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('games') WHERE name = 'igdb_steam_app_id'`).Scan(&n); err != nil || n != step.columns {
+			t.Fatalf("version %d has %d columns, %v; want %d", step.version, n, err, step.columns)
+		}
+	}
+}
